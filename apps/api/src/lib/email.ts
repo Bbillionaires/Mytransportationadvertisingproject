@@ -26,12 +26,12 @@ export class LogEmailSender implements EmailSender {
 /** Resend (https://resend.com) HTTP API. The outbox row id is sent as the idempotency key, so retries never duplicate. */
 export class ResendEmailSender implements EmailSender {
   readonly name = 'resend';
-  constructor(private readonly apiKey: string, private readonly from: string, private readonly apiUrl = 'https://api.resend.com') {}
+  constructor(private readonly apiKey: string, private readonly from: string, private readonly apiUrl = 'https://api.resend.com', private readonly replyTo?: string) {}
   async send(to: string, subject: string, body: string, opts: { idempotencyKey?: string } = {}) {
     const res = await fetch(`${this.apiUrl.replace(/\/$/, '')}/emails`, {
       method: 'POST',
       headers: { authorization: `Bearer ${this.apiKey}`, 'content-type': 'application/json', ...(opts.idempotencyKey ? { 'idempotency-key': opts.idempotencyKey } : {}) },
-      body: JSON.stringify({ from: this.from, to: [to], subject, text: body }),
+      body: JSON.stringify({ from: this.from, to: [to], subject, text: body, ...(this.replyTo ? { reply_to: this.replyTo } : {}) }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
@@ -75,7 +75,7 @@ export function emailSender(config: Config): EmailSender {
     return new SmtpEmailSender({ host: config.SMTP_HOST, port: config.SMTP_PORT, secure: config.SMTP_SECURE === 'true', user: config.SMTP_USER!,
       password: config.SMTP_PASSWORD!, from: config.EMAIL_FROM!, replyTo: config.EMAIL_REPLY_TO });
   }
-  if (config.EMAIL_PROVIDER === 'resend') return new ResendEmailSender(config.RESEND_API_KEY!, config.EMAIL_FROM!, config.RESEND_API_URL);
+  if (config.EMAIL_PROVIDER === 'resend') return new ResendEmailSender(config.RESEND_API_KEY!, config.EMAIL_FROM!, config.RESEND_API_URL, config.EMAIL_REPLY_TO);
   return new LogEmailSender();
 }
 

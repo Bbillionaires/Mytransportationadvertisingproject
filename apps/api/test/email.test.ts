@@ -40,6 +40,13 @@ describe('email delivery (D-044)', () => {
     expect(await mine(to)).toMatchObject({ status: 'SENT', attempts: 1, body_text: null });
   });
 
+  it('passes the reply-to address to Resend when one is configured', async () => {
+    const to = `rt-${uid()}@example.test`;
+    await enqueueEmail(ctx.db, to, 'invitation', 'Hi', 'body');
+    await deliverPendingEmail(ctx.db, new ResendEmailSender('re_test_key', 'Azoth Ads <solutions@azothadz.example>', url, 'solutions@azothadz.example'), 1000);
+    expect(calls.find((x) => x.body.to?.[0] === to)!.body.reply_to).toBe('solutions@azothadz.example');
+  });
+
   it('retries provider failures with the same idempotency key, then gives up after 5 attempts', async () => {
     const to = `retry-${uid()}@example.test`;
     await enqueueEmail(ctx.db, to, 'password_reset', 'Reset', 'link');
