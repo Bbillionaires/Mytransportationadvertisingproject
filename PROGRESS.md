@@ -507,3 +507,8 @@ Rerun any time: `bash infra/security-probe.sh <url>`.
 | Media bucket CORS kept in step with the app's web addresses by the worker on start (it had never been applied in production, so tablets couldn't cache media offline) | ✅ | `mediabackup.test.ts` against moto |
 | nodemailer pinned to 10.2.1 (19 days old, past all published advisories); production `npm audit`: 0 vulnerabilities | ✅ | |
 Dev-only note: vitest 3 reports advisories (test runner only, never shipped); upgrade to vitest 5 separately.
+
+## 2026-11-29 — Email live
+- Resend (dedicated account) sends as `Azoth Ads <solutions@azothadz.com>`; Workspace alias receives replies. Domain verified in Resend (fixed a misnamed `rsend` DNS record). App and worker set to `EMAIL_PROVIDER=resend`; staff copy-link fallbacks switch off automatically.
+- Test: a password-reset email was sent by the worker (sent 1, failed 0) and arrived in the inbox, not spam.
+- Follow-ups: seal `RESEND_API_KEY`; rotate it (it passed through chat); tighten DMARC to `quarantine` after a few weeks of clean sending.
