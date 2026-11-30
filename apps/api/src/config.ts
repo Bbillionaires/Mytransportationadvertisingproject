@@ -76,6 +76,8 @@ const schema = z.object({
   SMTP_SECURE: z.enum(['true', 'false']).default('true'),
   SMTP_USER: z.string().email().optional(),
   SMTP_PASSWORD: z.string().min(8).optional(),
+  /** Extra addresses for System health alert emails (comma-separated); platform super admins always get them. */
+  HEALTH_ALERT_EMAILS: z.string().optional().refine((v) => !v || v.split(',').every((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.trim())), 'HEALTH_ALERT_EMAILS must be comma-separated email addresses'),
   /** Where replies go, e.g. support@azothadz.com (optional). */
   EMAIL_REPLY_TO: z.string().email().optional(),
   RESEND_API_KEY: z.string().regex(/^re_[A-Za-z0-9_]+$/, 'RESEND_API_KEY must look like re_…').optional(),

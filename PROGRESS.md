@@ -512,3 +512,9 @@ Dev-only note: vitest 3 reports advisories (test runner only, never shipped); up
 - Resend (dedicated account) sends as `Azoth Ads <solutions@azothadz.com>`; Workspace alias receives replies. Domain verified in Resend (fixed a misnamed `rsend` DNS record). App and worker set to `EMAIL_PROVIDER=resend`; staff copy-link fallbacks switch off automatically.
 - Test: a password-reset email was sent by the worker (sent 1, failed 0) and arrived in the inbox, not spam.
 - Follow-ups: seal `RESEND_API_KEY`; rotate it (it passed through chat); tighten DMARC to `quarantine` after a few weeks of clean sending.
+
+## 2026-11-30 — Session 31: System health alert emails
+| Item | Status | Evidence |
+|---|---|---|
+| Worker checks System health every 10 minutes and emails verified platform super admins (+ `HEALTH_ALERT_EMAILS`) when a check turns red, reminds every 6 hours while red, and sends "resolved" on recovery; launch-checklist to-dos never alert; state survives restarts (migration 0022) | ✅ | `alerts.test.ts` |
+Limit: the worker sends the alerts, so a stopped worker can't report itself; Railway's crash emails to the project owner cover that case.

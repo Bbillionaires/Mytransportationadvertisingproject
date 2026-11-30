@@ -30,6 +30,7 @@ Start jobs with `node --import tsx …` rather than `npm run …`: npm reports e
 | `MEDIA_STORE` + `MEDIA_S3_*` | from the `media` bucket (docs/MEDIA_STORAGE.md) |
 | `BACKUP1_S3_*` | AWS backup bucket and key, **sealed**. Worker and verify-media only |
 | `EMAIL_PROVIDER`, `EMAIL_FROM`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_REPLY_TO` | **Google Workspace:** `smtp`, e.g. `Azoth Ads <no-reply@azothadz.com>`, the sending account, its **App Password** (sealed; never in chat), and optionally `support@azothadz.com`. Worker only. Backup: `resend` with `RESEND_API_KEY` |
+| `HEALTH_ALERT_EMAILS` | Optional extra addresses for System health alert emails (platform super admins always get them). Worker only |
 | `APP_PUBLIC_URL` / `MEDIA_CORS_EXTRA_ORIGINS` | `https://app.azothadz.com`; extra origins tablets may use (the worker sets the media bucket's CORS from these on start) |
 | `DEVICE_ATTESTATION` | `optional` for the pilot; `required` once every tablet runs the Android shell (D-059) |
 | `METRICS_TOKEN` | random 32+ characters, to scrape `/metrics` |

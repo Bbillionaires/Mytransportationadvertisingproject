@@ -16,6 +16,7 @@ import { bootstrapFromEnv } from '../modules/platform/bootstrap.js';
 import { rotateEncryptedValues } from '../modules/platform/rotateKeys.js';
 import { trackJob } from '../lib/jobStatus.js';
 import { ensureMediaCors } from '../lib/objectStore.js';
+import { runHealthAlerts } from '../modules/ops/alerts.js';
 import { verifyMedia } from '../modules/media/backup.js';
 
 const config = loadConfig();
@@ -39,6 +40,8 @@ const jobs: Array<{ name: string; everyMs: number; run: () => Promise<unknown>; 
   } },
   // Nightly media audit here (not a cron service) because only this service holds the backup keys. Problems are logged
   // as errors; a monthly deep re-hash stays a manual/cron run (jobs:verify-media -- --deep).
+  // System health alert emails; first check 5 minutes after start so every job has reported in.
+  { name: 'health-alerts', everyMs: 10 * 60_000, next: Date.now() + 5 * 60_000, run: () => runHealthAlerts(db, config) },
   { name: 'verify-media', everyMs: 24 * 3600_000, next: Date.now() + 10 * 60_000, run: async () => {
     const r = await verifyMedia(db, config, { deep: false });
     if (r.problems.length || r.backups.length === 0) throw new Error(`media audit: ${r.problems.length} problem(s), ${r.backups.length} backup(s): ${JSON.stringify(r.problems.slice(0, 5))}`);
