@@ -529,3 +529,4 @@ Limit: the worker sends the alerts, so a stopped worker can't report itself; Rai
 | Tablet ranks allowed ads by topic match then priority; validator refuses to bill a play that breaks exclusions, blocks or "only these topics" | ✅ | `relevance.test.ts` (billing), `player.e2e.ts` (top-priority excluded ad never plays) |
 | Admin ad placements (everywhere / market / fleet / creator channel / video, optional override, reason, start/end), ranked first on tablets, billed where placed; never backdated; advertiser sees it (D-061) | ✅ | `placements.test.ts`, `staff.e2e.ts` |
 | `ad_ops` role for virtual assistants: placements, campaigns and uploads inside businesses; no reviews, finance or staff management; MFA required | ✅ | `placements.test.ts` |
+| Relevance report: share of billable ad plays that matched the video before them, refused plays, by campaign and topic, live videos without topics (moderators set them in place) | ✅ | `relevance.test.ts`, `staff.e2e.ts` |

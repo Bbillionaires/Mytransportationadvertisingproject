@@ -5,7 +5,7 @@
  * AI pre-screen results are shown as advisory only — a person makes every decision (D-034).
  */
 import { can, currentUserId, openBusiness, team, type Section } from './main';
-import { checkGroup, loadVocab, targetingText, topicOptions } from './topics';
+import { checkGroup, loadVocab, targetingText, topicNames, topicOptions } from './topics';
 import { act, api, btn, chip, dialog, download, el, errText, fmtDate, info, input, money, render, select, toast, type Kid } from './ui';
 
 export const staffSections: Section[] = [
@@ -17,6 +17,7 @@ export const staffSections: Section[] = [
   { id: 'eligibility', title: 'Earnings eligibility', perm: 'platform.eligibility.manage', view: (t) => eligibility(t === 'drivers' ? 'drivers' : 'creators') },
   { id: 'finance', title: 'Finance', perm: 'finance.read', view: () => finance() },
   { id: 'placements', title: 'Ad placements', perm: 'ads.placement.manage', view: () => placements() },
+  { id: 'relevance', title: 'Relevance report', perm: 'ads.placement.manage', view: (d) => relevance(Number(d) || 30) },
   { id: 'organizations', title: 'Organizations', perm: '', view: () => organizations() },
   { id: 'audit', title: 'Audit log', perm: 'platform.audit.read', view: () => auditLog() },
   { id: 'users', title: 'Users', perm: 'platform.users.manage', view: () => users() },
@@ -327,6 +328,45 @@ async function placeAd() {
   const body = { campaignId: first.campaignId, targetType: t, ...(t === 'MARKET' ? { targetMarket: v.target } : t === 'EVERYWHERE' ? {} : { targetId: v.target }),
     overrideRules: v.overrideRules === '1', note: v.note, ...(v.startsAt ? { startsAt: iso(v.startsAt) } : {}), ...(v.endsAt ? { endsAt: iso(v.endsAt) } : {}) };
   if (await act(() => api('POST', '/v1/placements', body), 'Ad placed. Tablets pick it up within a few minutes.')) await placements();
+}
+
+// ------------------------------------------------------------------ relevance report (D-060)
+async function relevance(days: number) {
+  await guard(async () => {
+    const [r, vocab] = await Promise.all([api('GET', `/v1/reports/relevance?days=${days}`), loadVocab()]);
+    const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');
+    const afterVideo = r.totals.matched + r.totals.unmatched;
+    const tile = (n: string, l: string, id: string) => el('div', { class: 'stat', id }, el('div', { class: 'n' }, n), el('div', { class: 'l' }, l));
+    const table = (id: string, head: string[], rows: Kid[][]) => el('div', { class: 'table-wrap' }, el('table', { id },
+      el('thead', {}, el('tr', {}, ...head.map((h) => el('th', {}, h)))), el('tbody', {}, ...rows.map((cells) => el('tr', {}, ...cells.map((c) => el('td', {}, c)))))));
+    render(el('h1', {}, 'Relevance report'),
+      el('p', {}, ...[7, 30, 90].map((d) => d === days ? el('strong', { class: 'btn small' }, `Last ${d} days`) : el('a', { href: `#/relevance/${d}`, class: 'btn small' }, `Last ${d} days`))),
+      el('div', { class: 'grid' },
+        tile(pct(r.totals.matched, afterVideo), 'Ads that matched the video before them', 'rel-matched'),
+        tile(r.totals.plays.toLocaleString(), 'Billable ad plays', 'rel-plays'),
+        tile(r.totals.noVideo.toLocaleString(), 'Plays with no video before them', 'rel-novideo'),
+        tile(((r.blocked.BRAND_SAFETY_BLOCKED ?? 0) + (r.blocked.TOPIC_NOT_TARGETED ?? 0)).toLocaleString(), 'Plays refused by brand-safety or topic rules (not billed)', 'rel-refused')),
+      r.untaggedLiveVideos ? el('div', { class: 'card notice', id: 'rel-untagged' },
+        el('p', {}, `${r.untaggedLiveVideos}${r.untaggedLiveVideos >= 200 ? '+' : ''} live video${r.untaggedLiveVideos === 1 ? ' has' : 's have'} no topics, so ads after them can never match.`),
+        table('rel-untagged-list', ['Video', 'Channel', ''], r.untagged.map((v: any) => [v.title, v.channel,
+          can('content.review') ? btn('Set topics', () => setTopics(v, days), 'btn small') : el('span', { class: 'sub' }, 'a moderator can set these')]))) : null,
+      el('h2', {}, 'By campaign'),
+      r.campaigns.length ? table('rel-campaigns', ['Campaign', 'Advertiser', 'Plays', 'Matched'], r.campaigns.map((c: any) => [c.campaign, c.advertiser, c.plays.toLocaleString(), pct(c.matched, c.plays)]))
+        : el('p', { class: 'muted' }, 'No billable ad plays in this period.'),
+      el('h2', {}, 'By video topic'),
+      r.topics.length ? table('rel-topics', ['Topic', 'Ad plays after these videos', 'Matched'], r.topics.map((t: any) => [topicNames(vocab, [t.topic]), t.plays.toLocaleString(), pct(t.matched, t.plays)]))
+        : el('p', { class: 'muted' }, 'No plays after tagged videos yet.'),
+      el('p', { class: 'muted' }, 'A match means the ad’s topics (chosen by the advertiser, or implied by its category) include a topic of the video just before it. A low match rate on a topic means few advertisers want it: consider placing related ads there under Ad placements.'));
+  });
+}
+
+async function setTopics(v: { id: string; title: string }, days: number) {
+  const vocab = await loadVocab();
+  const d = await dialog(`Topics: ${v.title}`, [checkGroup('Pick 1 to 3 topics', 'topic', topicOptions(vocab))], 'Save topics');
+  if (!d) return;
+  const topics = Object.keys(d).filter((k) => k.startsWith('topic:')).map((k) => k.slice(6));
+  if (topics.length < 1 || topics.length > 3) return toast('Pick 1 to 3 topics.', true);
+  if (await act(() => api('PATCH', `/v1/videos/${v.id}/topics`, { topics }), 'Topics saved.')) await relevance(days);
 }
 
 async function auditLog() {

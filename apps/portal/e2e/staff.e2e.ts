@@ -335,6 +335,17 @@ async function main() {
     await nav(sa, 'Team');
     await sa.waitForSelector('text=ad ops (virtual assistants)');
 
+    step('relevance report: a video approved on appeal has no topics; the super admin sets them from the report');
+    await nav(sa, 'Relevance report');
+    await sa.waitForSelector('#rel-matched');
+    await sa.waitForSelector('#rel-untagged-list tr:has-text("Bridge timelapse")');
+    await sa.screenshot({ path: path.join(SHOTS, 'staff-relevance.png') });
+    await sa.click('#rel-untagged-list tr:has-text("Bridge timelapse") button:has-text("Set topics")');
+    await sa.check('#dlg input[name="topic:LOCAL_CITY"]');
+    await sa.click('#dlg button:has-text("Save topics")');
+    await sa.waitForSelector('#toast:has-text("Topics saved")');
+    assert.deepEqual((await q(`SELECT topics FROM videos WHERE title = 'Bridge timelapse'`))[0].topics, ['LOCAL_CITY']);
+
     step('dual control: the requester cannot approve their own journal entry; a different approver posts it');
     const fin = await open('finance-admin');
     await signIn(fin, finAdmin, true);

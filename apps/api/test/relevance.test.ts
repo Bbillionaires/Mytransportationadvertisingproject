@@ -152,3 +152,17 @@ describe('billing honours relevance rules', () => {
     await ctx.db.query(`UPDATE creator_profiles SET blocked_ad_categories = '{}' WHERE id = $1`, [channel]);
   });
 });
+
+describe('relevance report', () => {
+  it('counts matched, unmatched and no-video plays, refused plays, and live videos without topics; staff only', async () => {
+    expect((await api('GET', '/v1/reports/relevance?days=30', advAdmin.h)).statusCode).toBe(403);
+    await liveVideo([]); // an approved video nobody tagged
+    const r = (await api('GET', '/v1/reports/relevance?days=30', staff.h)).json();
+    // From the billing test above: coffee after food (match), coffee with no video, travel after travel (match).
+    expect(r.totals).toMatchObject({ matched: 2, noVideo: 1, unmatched: 0, plays: 3 });
+    expect(r.blocked).toEqual({ BRAND_SAFETY_BLOCKED: 2, TOPIC_NOT_TARGETED: 1 });
+    expect(r.untaggedLiveVideos).toBeGreaterThanOrEqual(1);
+    expect(r.topics.find((t: any) => t.topic === 'FOOD_DRINK')).toEqual({ topic: 'FOOD_DRINK', plays: 1, matched: 1 });
+  });
+});
+

@@ -11,6 +11,7 @@ import { audit } from '../../lib/audit.js';
 import { conflict, notFound, unprocessable } from '../../lib/errors.js';
 import { parse, uuid } from '../../lib/validation.js';
 import { actorOf, authorize } from '../../auth/context.js';
+import { relevantTopics } from '../media/topics.js';
 
 const TARGET_TABLE = { FLEET: 'fleets', CHANNEL: 'creator_profiles', VIDEO: 'videos' } as const;
 
@@ -94,5 +95,52 @@ export async function placementRoutes(app: FastifyInstance, { db }: { db: Db }) 
       await audit(tx, actorOf(req), 'placement.ended', { type: 'ad_placement', id, orgId: p.advertiser_org_id }, {});
       return { id, endedAt: end };
     });
+  });
+
+  /**
+   * Relevance report (D-060): of the billable ad plays in the period, how many followed a video whose topics match
+   * the ad, how many plays the rules refused, and which campaigns and topics to look at.
+   */
+  app.get('/v1/reports/relevance', async (req) => {
+    await authorize(db, req, 'ads.placement.manage');
+    const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }), req.query);
+    const [plays, blocked, untagged] = await Promise.all([
+      db.query(
+        `SELECT e.campaign_id, c.name AS campaign_name, o.name AS advertiser_name, c.category, c.target_topics, v.topics, (e.video_id IS NOT NULL) AS after_video,
+                count(*)::int AS plays
+           FROM validated_events e JOIN campaigns c ON c.id = e.campaign_id JOIN organizations o ON o.id = c.advertiser_org_id LEFT JOIN videos v ON v.id = e.video_id
+          WHERE e.type = 'AD_PLAYBACK' AND e.status = 'VALID' AND e.occurred_at >= now() - make_interval(days => $1)
+          GROUP BY 1,2,3,4,5,6,7`, [days]),
+      db.query(
+        `SELECT r AS reason, count(*)::int AS plays FROM validated_events e, unnest(e.reasons) r
+          WHERE e.type = 'AD_PLAYBACK' AND e.status = 'INVALID' AND r IN ('BRAND_SAFETY_BLOCKED','TOPIC_NOT_TARGETED') AND e.occurred_at >= now() - make_interval(days => $1)
+          GROUP BY r`, [days]),
+      db.query(`SELECT v.id, v.title, cp.display_name AS channel FROM videos v JOIN creator_profiles cp ON cp.id = v.creator_id
+                 WHERE v.status = 'APPROVED' AND cardinality(v.topics) = 0 ORDER BY v.created_at DESC LIMIT 200`),
+    ]);
+    const totals = { plays: 0, matched: 0, unmatched: 0, noVideo: 0 };
+    const byCampaign = new Map<string, { campaignId: string; campaign: string; advertiser: string; plays: number; matched: number }>();
+    const byTopic = new Map<string, { topic: string; plays: number; matched: number }>();
+    for (const r of plays.rows) {
+      const topics: string[] = r.topics ?? [];
+      const match = r.after_video && relevantTopics({ category: r.category, targetTopics: r.target_topics, onlyMatching: false, excludedTopics: [] }).some((t) => topics.includes(t));
+      totals.plays += r.plays;
+      if (!r.after_video) totals.noVideo += r.plays; else if (match) totals.matched += r.plays; else totals.unmatched += r.plays;
+      const c = byCampaign.get(r.campaign_id) ?? { campaignId: r.campaign_id, campaign: r.campaign_name, advertiser: r.advertiser_name, plays: 0, matched: 0 };
+      c.plays += r.plays; if (match) c.matched += r.plays;
+      byCampaign.set(r.campaign_id, c);
+      for (const t of topics) {
+        const x = byTopic.get(t) ?? { topic: t, plays: 0, matched: 0 };
+        x.plays += r.plays; if (match) x.matched += r.plays;
+        byTopic.set(t, x);
+      }
+    }
+    return {
+      days, totals,
+      blocked: Object.fromEntries(blocked.rows.map((b) => [b.reason, b.plays])),
+      untaggedLiveVideos: untagged.rows.length, untagged: untagged.rows,
+      campaigns: [...byCampaign.values()].sort((a, b) => b.plays - a.plays),
+      topics: [...byTopic.values()].sort((a, b) => b.plays - a.plays),
+    };
   });
 }
