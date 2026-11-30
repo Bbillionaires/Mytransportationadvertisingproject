@@ -4,7 +4,7 @@
  * MFA-verified session; the API also enforces separation of duties (no self-approval, no deciding for your own org).
  * AI pre-screen results are shown as advisory only — a person makes every decision (D-034).
  */
-import { can, currentUserId, team, type Section } from './main';
+import { can, currentUserId, openBusiness, team, type Section } from './main';
 import { act, api, btn, chip, dialog, download, el, errText, fmtDate, info, input, money, render, select, toast, type Kid } from './ui';
 
 export const staffSections: Section[] = [
@@ -245,9 +245,23 @@ async function finance() {
 // ------------------------------------------------------------------ organizations & audit
 async function organizations() {
   const items = (await api('GET', '/v1/orgs')).items as any[];
-  render(el('h1', {}, 'Organizations'),
-    el('div', { class: 'table-wrap' }, el('table', { id: 'orgs' }, el('thead', {}, el('tr', {}, ...['Name', 'Type', 'Status', 'Created'].map((h) => el('th', {}, h)))),
-      el('tbody', {}, ...items.map((o) => el('tr', {}, el('td', {}, o.name), el('td', {}, label(o.kind)), el('td', {}, chip(label(o.status ?? 'active'))), el('td', { class: 'sub' }, fmtDate(o.created_at))))))));
+  const KINDS: Array<[string, string]> = [['CREATOR_STUDIO', 'Creator (uploads videos for passengers)'], ['ADVERTISER', 'Advertiser (runs ads)'], ['FLEET_OPERATOR', 'Fleet operator (vehicles and tablets)']];
+  const create = async () => {
+    const v = await dialog('Create a business', [
+      select('Type', 'kind', KINDS, { id: 'new-org-kind' }),
+      input('Business or channel name', { name: 'name', required: '', minlength: '2', maxlength: '200', id: 'new-org-name' }),
+      el('p', { class: 'muted small' }, 'You can open it right away to upload videos or ads, and invite its owner later from its Team page. A new creator channel starts without earnings eligibility, so ads shown with its videos use the no-creator split until you confirm eligibility.'),
+    ], 'Create');
+    if (!v) return;
+    let o: { id: string } | undefined;
+    if (!await act(async () => { o = await api<{ id: string }>('POST', '/v1/orgs', { kind: v.kind, name: v.name.trim() }); }, 'Business created.')) return;
+    if (o) openBusiness(o.id); else await organizations();
+  };
+  render(el('div', { class: 'row-head' }, el('h1', {}, 'Organizations'), can('platform.orgs.manage') ? btn('Create a business', create, 'btn primary', { id: 'create-org' }) : null),
+    el('p', { class: 'muted' }, 'Open a business to work inside it: upload videos or ads, manage campaigns, tablets or its team. Open your own creator business to post Azoth videos.'),
+    el('div', { class: 'table-wrap' }, el('table', { id: 'orgs' }, el('thead', {}, el('tr', {}, ...['Name', 'Type', 'Status', 'Created', ''].map((h) => el('th', {}, h)))),
+      el('tbody', {}, ...items.map((o) => el('tr', { 'data-org': o.name }, el('td', {}, o.name), el('td', {}, label(o.kind)), el('td', {}, chip(label(o.status ?? 'active'))), el('td', { class: 'sub' }, fmtDate(o.created_at)),
+        el('td', {}, o.kind === 'PLATFORM' ? '' : btn('Open', () => openBusiness(o.id), 'btn small', { 'data-open': o.id }))))))));
 }
 
 async function auditLog() {

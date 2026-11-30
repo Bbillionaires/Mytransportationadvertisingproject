@@ -21,6 +21,9 @@ let orgs: Array<{ id: string; kind: string; name: string }> = [];
 export let current: { id: string; kind: string; name: string; perms: Set<string> } | null = null;
 export const can = (p: string) => !!current?.perms.has(p);
 export const currentUserId = () => me?.user.id ?? '';
+/** Platform staff can open any business to work in it (upload, campaigns, team); the API checks and audits it. */
+const staffMembership = () => me?.memberships.find((m) => m.orgKind === 'PLATFORM');
+export function openBusiness(orgId: string) { ss.set(ORG, orgId); location.hash = ''; void boot(); }
 
 // ------------------------------------------------------------------ signed out
 /** Forget everything about the signed-in user (token, org, timers, cached identity). */
@@ -171,16 +174,22 @@ async function boot() {
   } catch { ss.del(TOKEN); return signedOut(); }
   if (me.user.mfaEnabled && !me.session.mfaVerified) return mfaChallenge();
   const mine = orgs.filter((o) => me!.memberships.some((m) => m.orgId === o.id));
-  const pick = mine.find((o) => o.id === ss.get(ORG)) ?? mine[0];
+  const staff = staffMembership();
+  const visiting = staff ? orgs.find((o) => o.id === ss.get(ORG) && o.kind !== 'PLATFORM' && !mine.includes(o)) : undefined;
+  const pick = visiting ?? mine.find((o) => o.id === ss.get(ORG)) ?? mine[0];
   $('#who').replaceChildren(el('span', {}, me.user.displayName), ' ', btn('Sign out', async () => {
     await api('POST', '/v1/auth/logout').catch(() => {}); endSession();
   }, 'btn small'));
   if (!pick) { $('#nav').hidden = true; return render(el('div', { class: 'card' }, el('h1', {}, 'No organization yet'), el('p', { class: 'muted' }, 'Ask your administrator to invite you.'))); }
   const sw = el('select', { 'aria-label': 'Organization', id: 'org-select' });
-  for (const o of mine) sw.append(el('option', { value: o.id, ...(o.id === pick.id ? { selected: '' } : {}) }, `${o.name} (${o.kind.replace(/_/g, ' ').toLowerCase()})`));
+  for (const o of visiting ? [...mine, visiting] : mine) sw.append(el('option', { value: o.id, ...(o.id === pick.id ? { selected: '' } : {}) }, `${o.name} (${o.kind.replace(/_/g, ' ').toLowerCase()})`));
   sw.addEventListener('change', () => { ss.set(ORG, sw.value); history.replaceState(null, '', location.pathname); void boot(); });
-  $('#org-switch').replaceChildren(mine.length > 1 ? sw : el('span', {}, pick.name));
+  $('#org-switch').replaceChildren(mine.length > 1 || visiting ? sw : el('span', {}, pick.name));
   setOrg(pick.id);
+  const bar = $('#staff-bar');
+  bar.hidden = !visiting;
+  if (visiting) bar.replaceChildren(el('span', {}, `You are working in ${visiting.name} as Azoth staff. Everything you do here is recorded in the audit log.`), ' ',
+    btn('Back to admin', () => openBusiness(mine.find((o) => o.kind === 'PLATFORM')?.id ?? mine[0]!.id), 'btn small', { id: 'back-to-admin' }));
   if (new URLSearchParams(location.search).get('subscription') && !location.hash) history.replaceState(null, '', `${location.pathname}${location.search}#/subscription`);
   const back = new URLSearchParams(location.search).get('prepayment');
   if (back) { history.replaceState(null, '', location.pathname + location.hash); toast(back === 'success' ? 'Payment received. Your balance updates as soon as the processor confirms it.' : 'Payment canceled. Nothing was charged.', back !== 'success'); }
@@ -189,7 +198,9 @@ async function boot() {
 
 function setOrg(id: string) {
   const o = orgs.find((x) => x.id === id)!;
-  const perms = new Set(me!.memberships.filter((m) => m.orgId === id).flatMap((m) => m.permissions));
+  const own = me!.memberships.filter((m) => m.orgId === id);
+  // Staff visiting a business act with their platform permissions (the API grants org-scope permissions to platform roles).
+  const perms = new Set((own.length ? own : me!.memberships.filter((m) => m.orgKind === 'PLATFORM')).flatMap((m) => m.permissions));
   current = { id, kind: o.kind, name: o.name, perms };
   ss.set(ORG, id);
 }

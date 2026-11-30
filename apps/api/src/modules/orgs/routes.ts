@@ -20,6 +20,9 @@ export async function orgRoutes(app: FastifyInstance, { db }: { db: Db }) {
     const body = parse(z.object({ kind: z.enum(['FLEET_OPERATOR', 'ADVERTISER', 'CREATOR_STUDIO']), name: z.string().min(1).max(200) }), req.body);
     const r = await withTx(db, async (tx) => {
       const o = await tx.query('INSERT INTO organizations (kind, name) VALUES ($1,$2) RETURNING id, kind, name, status, created_at', [body.kind, body.name]);
+      // A creator business needs a channel to upload into (self sign-up creates one the same way). It starts PENDING,
+      // so ads shown with its videos use the no-creator split until staff confirm eligibility.
+      if (body.kind === 'CREATOR_STUDIO') await tx.query('INSERT INTO creator_profiles (org_id, display_name) VALUES ($1,$2)', [o.rows[0].id, body.name]);
       await audit(tx, actorOf(req), 'org.created', { type: 'organization', id: o.rows[0].id, orgId: o.rows[0].id }, body);
       return o.rows[0];
     });

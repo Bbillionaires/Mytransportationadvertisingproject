@@ -19,6 +19,7 @@ import { loadConfig } from '../../api/src/config.js';
 import { createPool } from '../../api/src/db/pool.js';
 import { migrate } from '../../api/src/db/migrate.js';
 import { base32Encode, encrypt, hashPassword, totpAt } from '../../api/src/lib/crypto.js';
+import { processPendingUploads } from '../../api/src/modules/media/process.js';
 
 const PORT = 18085, BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN_URL = process.env.E2E_ADMIN_DB ?? 'postgres://rmn:rmn@localhost:5432/rmn_test';
@@ -273,6 +274,39 @@ async function main() {
     await nav(sa, 'Audit log');
     await sa.fill('#audit-filter', 'eligibility_changed');
     await sa.waitForSelector('#audit td:has-text("driver.eligibility_changed")');
+
+    step('super admin creates a creator business, opens it and uploads a video; then opens an advertiser to upload ads');
+    const worker = setInterval(() => { void processPendingUploads(db, config).catch(() => {}); }, 1000);
+    const clip = path.join(mediaRoot, 'azoth-welcome.mp4');
+    ffmpeg('-f', 'lavfi', '-i', 'color=c=orange:s=1280x720:d=10:r=24', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=10', '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast',
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', clip);
+    await nav(sa, 'Organizations');
+    await sa.click('#create-org');
+    await sa.selectOption('#dlg select[name=kind]', 'CREATOR_STUDIO');
+    await sa.fill('#dlg input[name=name]', 'Azoth Originals');
+    await sa.click('#dlg button:has-text("Create")');
+    await sa.waitForSelector('#staff-bar:has-text("You are working in Azoth Originals")');
+    await nav(sa, 'Videos');
+    await sa.click('#upload-video');
+    await sa.setInputFiles('#dlg input[type=file]', clip);
+    await sa.fill('#dlg input[name=title]', 'Welcome aboard');
+    for (let i = 0; i < 4; i++) await sa.check(`#dlg input[name=a${i}]`);
+    await sa.click('#dlg button:has-text("Upload and submit")');
+    await sa.waitForSelector('#toast:has-text("Uploaded")', { timeout: 60_000 });
+    await sa.waitForSelector('#videos tr[data-title="Welcome aboard"] .chip:has-text("In review")', { timeout: 30_000 });
+    const [mine] = await q(`SELECT v.created_by, o.name FROM videos v JOIN creator_profiles c ON c.id = v.creator_id JOIN organizations o ON o.id = c.org_id WHERE v.title = 'Welcome aboard'`);
+    assert.deepEqual(mine, { created_by: superAdmin.id, name: 'Azoth Originals' }, 'the video belongs to the new creator business and records who uploaded it');
+    await sa.screenshot({ path: path.join(SHOTS, 'staff-upload-as-creator.png') });
+    await sa.click('#back-to-admin');
+    await sa.waitForSelector('#staff-bar', { state: 'hidden' });
+    await nav(sa, 'Video moderation');
+    await sa.waitForSelector('text=Welcome aboard');
+    await nav(sa, 'Organizations');
+    await sa.click('#orgs tr[data-org="Main Street Coffee"] button:has-text("Open")');
+    await sa.waitForSelector('#staff-bar:has-text("Main Street Coffee")');
+    await sa.waitForSelector('#nav a:has-text("Campaigns")');
+    await sa.click('#back-to-admin');
+    clearInterval(worker);
 
     step('dual control: the requester cannot approve their own journal entry; a different approver posts it');
     const fin = await open('finance-admin');
