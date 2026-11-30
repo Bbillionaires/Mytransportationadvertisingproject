@@ -17,6 +17,7 @@ import { rotateEncryptedValues } from '../modules/platform/rotateKeys.js';
 import { trackJob } from '../lib/jobStatus.js';
 import { ensureMediaCors } from '../lib/objectStore.js';
 import { runHealthAlerts } from '../modules/ops/alerts.js';
+import { populateDemo } from '../modules/platform/demo.js';
 import { verifyMedia } from '../modules/media/backup.js';
 
 const config = loadConfig();
@@ -69,6 +70,11 @@ if (config.APP_ENCRYPTION_KEY_PREVIOUS) {
 await trackJob(db, 'media-cors', () => ensureMediaCors(config))
   .then((r) => log({ msg: r.applied ? 'media bucket CORS set' : 'media bucket CORS skipped', ...r }))
   .catch((e) => log({ msg: 'media bucket CORS failed (tablets stream but cannot cache offline)', level: 'error', error: (e as Error).message.slice(0, 300) }));
+
+// Staging copy only (DEMO_MODE=true): fill an empty database with demo content once, through the real video pipeline.
+if (config.DEMO_MODE === 'true') {
+  await populateDemo(db, config, log).catch((e) => log({ msg: 'demo content failed', level: 'error', error: (e as Error).message.slice(0, 500) }));
+}
 
 log({ msg: 'worker started', jobs: jobs.map((j) => `${j.name}/${j.everyMs / 1000}s`) });
 while (!stopping) {

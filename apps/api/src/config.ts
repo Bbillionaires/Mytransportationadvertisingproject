@@ -76,6 +76,8 @@ const schema = z.object({
   SMTP_SECURE: z.enum(['true', 'false']).default('true'),
   SMTP_USER: z.string().email().optional(),
   SMTP_PASSWORD: z.string().min(8).optional(),
+  /** STAGING COPY ONLY: lets the worker fill an empty database with demo content (jobs/demo-populate). Never set in production. */
+  DEMO_MODE: z.enum(['true', 'false']).default('false'),
   /** Extra addresses for System health alert emails (comma-separated); platform super admins always get them. */
   HEALTH_ALERT_EMAILS: z.string().optional().refine((v) => !v || v.split(',').every((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.trim())), 'HEALTH_ALERT_EMAILS must be comma-separated email addresses'),
   /** Where replies go, e.g. support@azothadz.com (optional). */
