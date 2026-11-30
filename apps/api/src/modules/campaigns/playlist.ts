@@ -5,6 +5,7 @@ import { mediaUrl } from '../../lib/objectStore.js';
 import { authenticateDevice } from '../devices/routes.js';
 import { isScheduleActive } from './schedule.js';
 import { advertiserAvailableMilli, campaignSpend, nextPlayBlock } from './budget.js';
+import { relevantTopics } from '../media/topics.js';
 
 /**
  * What a tablet may show right now. Served only to signed, ACTIVE, vehicle-assigned tablets. An ad is
@@ -64,7 +65,11 @@ export async function playlistRoutes(app: FastifyInstance, { db, config }: { db:
       const c = live.find((x) => x.id === cr.campaign_id)!;
       const expiresAt = new Date(Math.min(validUntil.getTime(), new Date(c.ends_at).getTime()));
       return {
-        campaignId: c.id, creativeId: cr.id, kind: cr.kind, durationMs: cr.duration_ms, headline: cr.headline, bodyText: cr.body_text,
+        campaignId: c.id, creativeId: cr.id, kind: cr.kind,
+        // Relevance and brand safety (D-060): the tablet prefers ads whose topics match the video just played and never
+        // shows one that is excluded there; the validator applies the same rules before anything is billed.
+        category: c.category, topics: relevantTopics({ category: c.category, targetTopics: c.target_topics, onlyMatching: c.only_matching, excludedTopics: c.excluded_topics }),
+        onlyMatching: c.only_matching, excludedTopics: c.excluded_topics, durationMs: cr.duration_ms, headline: cr.headline, bodyText: cr.body_text,
         destinationUrl: cr.destination_url ?? c.destination_url, clickIdParam: 'rmn_click', coupon: couponBy.has(c.id) ? { description: couponBy.get(c.id) } : null, priority: c.priority, frequencyCapPerHour: c.frequency_cap_per_hour, skipDelaySeconds: c.skip_delay_seconds,
         schedule: { timezone: c.timezone, daysOfWeek: c.days_of_week, startMinute: c.start_minute, endMinute: c.end_minute },
         expiresAt: expiresAt.toISOString(),
@@ -74,11 +79,12 @@ export async function playlistRoutes(app: FastifyInstance, { db, config }: { db:
     }))).sort((x, y) => y.priority - x.priority);
 
     const videos = await db.query(
-      `SELECT v.id, v.creator_id, v.title, v.duration_ms, v.media_key, cp.display_name FROM videos v JOIN creator_profiles cp ON cp.id = v.creator_id
+      `SELECT v.id, v.creator_id, v.title, v.duration_ms, v.media_key, v.topics, cp.display_name, cp.blocked_ad_categories FROM videos v JOIN creator_profiles cp ON cp.id = v.creator_id
         WHERE v.status = 'APPROVED' AND v.media_key IS NOT NULL AND cp.monetization_status NOT IN ('SUSPENDED','TERMINATED')
         ORDER BY v.created_at DESC LIMIT 200`);
     const content = await Promise.all(videos.rows.map(async (v) => ({
       videoId: v.id, creatorId: v.creator_id, channelName: v.display_name, title: v.title, durationMs: v.duration_ms,
+      topics: v.topics, blockedAdCategories: v.blocked_ad_categories,
       media: { url: await mediaUrl(config, v.media_key, validUntil), cacheKey: v.media_key, expiresAt: validUntil.toISOString() },
     })));
     return { ...base, deviceStatus: dev.status, playbackAllowed: true, market, ads, content };

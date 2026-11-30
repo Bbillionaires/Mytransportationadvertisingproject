@@ -14,8 +14,9 @@ const T = FAST
 
 interface Media { url: string; cacheKey?: string; expiresAt: string }
 interface Ad { campaignId: string; creativeId: string; kind: 'VIDEO' | 'BANNER' | 'DISPLAY'; durationMs: number | null; headline: string | null; bodyText: string | null;
-  destinationUrl: string | null; clickIdParam: string; coupon: { description: string } | null; priority: number; frequencyCapPerHour: number | null; skipDelaySeconds: number; expiresAt: string; media: Media | null }
-interface Content { videoId: string; creatorId: string; channelName: string; title: string; durationMs: number; media: Media }
+  destinationUrl: string | null; clickIdParam: string; coupon: { description: string } | null; priority: number; frequencyCapPerHour: number | null; skipDelaySeconds: number; expiresAt: string; media: Media | null;
+  category?: string; topics?: string[]; onlyMatching?: boolean; excludedTopics?: string[] }
+interface Content { videoId: string; creatorId: string; channelName: string; title: string; durationMs: number; media: Media; topics?: string[]; blockedAdCategories?: string[] }
 interface Playlist { playbackAllowed: boolean; reason?: string; deviceStatus: string; validUntil: string; ads: Ad[]; content: Content[] }
 
 const state = {
@@ -97,11 +98,23 @@ async function playlistLoop() {
 function pickAd(kind: (k: Ad['kind']) => boolean): Ad | null {
   const ads = (state.playlist?.ads ?? []).filter((a) => kind(a.kind) && live(a) && (a.kind === 'BANNER' || a.media));
   const hourAgo = Date.now() - 3_600_000;
-  const ok = ads.filter((a) => !a.frequencyCapPerHour || (state.plays.get(a.campaignId) ?? []).filter((t) => t > hourAgo).length < a.frequencyCapPerHour);
+  const capped = ads.filter((a) => !a.frequencyCapPerHour || (state.plays.get(a.campaignId) ?? []).filter((t) => t > hourAgo).length < a.frequencyCapPerHour);
+  // Relevance and brand safety (D-060), judged against the video just played (the one the ad is attributed to):
+  // never an ad that is blocked there; ads whose topics match it come first, then campaign priority.
+  const ok = capped.map((a) => ({ a, f: fit(a, state.lastContent) })).filter((x) => x.f.allowed);
   if (!ok.length) return null;
-  ok.sort((x, y) => y.priority - x.priority);
-  const top = ok.filter((a) => a.priority === ok[0]!.priority);
-  return top[state.adIdx++ % top.length]!;
+  const rank = (x: typeof ok[number]) => (x.f.match ? 100 : 0) + x.a.priority;
+  ok.sort((x, y) => rank(y) - rank(x));
+  const top = ok.filter((x) => rank(x) === rank(ok[0]!));
+  return top[state.adIdx++ % top.length]!.a;
+}
+
+/** Same rules as the server's adFit (apps/api/src/modules/media/topics.ts); the validator re-checks before billing. */
+function fit(ad: Pick<Ad, 'category' | 'topics' | 'onlyMatching' | 'excludedTopics'>, video: Pick<Content, 'topics' | 'blockedAdCategories'> | null): { allowed: boolean; match: boolean } {
+  const vt = video?.topics ?? [];
+  if (video && ((ad.category && (video.blockedAdCategories ?? []).includes(ad.category)) || (ad.excludedTopics ?? []).some((t) => vt.includes(t)))) return { allowed: false, match: false };
+  const match = (ad.topics ?? []).some((t) => vt.includes(t));
+  return { allowed: !ad.onlyMatching || match, match };
 }
 const notePlay = (a: Ad) => state.plays.set(a.campaignId, [...(state.plays.get(a.campaignId) ?? []).filter((t) => t > Date.now() - 3_600_000), Date.now()]);
 

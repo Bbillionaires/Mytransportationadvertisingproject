@@ -5,6 +5,7 @@
  */
 import { base, can, poll, team, type Section } from './main';
 import { uploadFile, waitForProcessing } from './upload';
+import { checkGroup, loadVocab, picked, targetingText, topicOptions } from './topics';
 import { act, ago, api, btn, chip, closeDialog, dialog, download, el, errText, fmtDate, info, input, money, render, select, toMinor, toast, type Kid } from './ui';
 
 export const advertiserSections: Section[] = [
@@ -20,6 +21,7 @@ export const advertiserSections: Section[] = [
 interface Campaign {
   id: string; name: string; status: string; category: string; pricingModel: 'CPM' | 'CPQV'; rateMinor: string; currency: string; startsAt: string; endsAt: string;
   destinationUrl: string | null; markets: string[]; frequencyCapPerHour: number | null; priority: number; skipDelaySeconds: number;
+  targetTopics: string[]; onlyMatching: boolean; excludedTopics: string[];
   schedule: { timezone: string; daysOfWeek: number[]; startMinute: number; endMinute: number };
   totalBudgetMinor: string | null; dailyBudgetMinor: string | null; reviewNote: string | null; submittedAt: string | null;
   creatives?: Creative[];
@@ -103,6 +105,7 @@ async function campaignForm(c?: Campaign) {
   const sch = c?.schedule ?? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, daysOfWeek: [0, 1, 2, 3, 4, 5, 6], startMinute: 0, endMinute: 1440 };
   const days = el('fieldset', { class: 'days' }, el('legend', {}, 'Days'), ...DAYS.map((d, i) => el('label', { class: 'check' },
     el('input', { type: 'checkbox', name: `day${i}`, value: '1', ...(sch.daysOfWeek.includes(i) ? { checked: '' } : {}) }), d)));
+  const vocab = await loadVocab();
   const v = await dialog(c ? `Edit ${c.name}` : 'New campaign', [
     input('Campaign name', { name: 'name', required: '', maxlength: '200', value: c?.name ?? '' }),
     select('Category', 'category', CATEGORIES),
@@ -124,6 +127,12 @@ async function campaignForm(c?: Campaign) {
       input('Time zone', { name: 'timezone', value: sch.timezone }),
       el('div', { class: 'two' }, input('Skip allowed after (s)', { name: 'skip', type: 'number', min: '0', max: '60', value: String(c?.skipDelaySeconds ?? 5) }),
         input('Max plays per tablet per hour (optional)', { name: 'cap', type: 'number', min: '1', max: '60', value: c?.frequencyCapPerHour ? String(c.frequencyCapPerHour) : '' }))),
+    el('details', { id: 'targeting' }, el('summary', {}, 'Which videos your ads play after'),
+      el('p', { class: 'muted small' }, 'Your ad plays between passenger videos. Pick topics to have it shown after related videos first. Leave them empty to use topics related to your category.'),
+      checkGroup('Prefer videos about', 'tt', topicOptions(vocab), c?.targetTopics ?? []),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'onlyMatching', value: '1', ...(c?.onlyMatching ? { checked: '' } : {}) }),
+        'Only show after these topics (fewer plays; you are never charged for a play anywhere else)'),
+      checkGroup('Never show right after videos about', 'xt', topicOptions(vocab), c?.excludedTopics ?? [])),
   ], c ? 'Save changes' : 'Create draft');
   if (!v) return;
   const rate = toMinor(v.rate!), total = v.total ? toMinor(v.total) : null, daily = v.daily ? toMinor(v.daily) : null;
@@ -134,7 +143,9 @@ async function campaignForm(c?: Campaign) {
     name: v.name, category: v.category, pricingModel: v.pricingModel, rateMinor: rate, startsAt: fromLocalInput(v.startsAt!), endsAt: fromLocalInput(v.endsAt!),
     markets: v.markets!.split(',').map((s) => s.trim()).filter(Boolean), skipDelaySeconds: Number(v.skip || 5), timezone: v.timezone || 'UTC',
     daysOfWeek: daysOfWeek.length ? daysOfWeek : [0, 1, 2, 3, 4, 5, 6], startMinute: minutes(v.from || '00:00'), endMinute: minutes(v.until || '23:59', true),
+    targetTopics: picked(v, 'tt'), onlyMatching: v.onlyMatching === '1', excludedTopics: picked(v, 'xt'),
   };
+  if (body.onlyMatching && !(body.targetTopics as string[]).length) { toast('Pick at least one topic to show your ad only after those videos.', true); return; }
   if (c) Object.assign(body, { totalBudgetMinor: total, dailyBudgetMinor: daily, destinationUrl: v.destinationUrl || null, frequencyCapPerHour: v.cap ? Number(v.cap) : null });
   else Object.assign(body, total ? { totalBudgetMinor: total } : {}, daily ? { dailyBudgetMinor: daily } : {}, v.destinationUrl ? { destinationUrl: v.destinationUrl } : {}, v.cap ? { frequencyCapPerHour: Number(v.cap) } : {});
   try {
@@ -147,7 +158,7 @@ async function campaignForm(c?: Campaign) {
 
 // ------------------------------------------------------------------ campaign detail
 async function campaignDetail(id: string) {
-  const c = await api<Campaign>('GET', `${base()}/campaigns/${id}`);
+  const [c, vocab] = await Promise.all([api<Campaign>('GET', `${base()}/campaigns/${id}`), loadVocab()]);
   const [spend, week, all, offers, fences] = await Promise.all([
     api<Spend>('GET', `${base()}/campaigns/${id}/spend`), loadMetrics(id, daysAgo(7)), loadMetrics(id, new Date(Math.min(Date.parse(c.startsAt), Date.now() - 1000))),
     api('GET', `${base()}/campaigns/${id}/commission-offers`).then((r) => r.items as any[]), api('GET', `${base()}/campaigns/${id}/geofences`).then((r) => r.items as any[]),
@@ -178,7 +189,8 @@ async function campaignDetail(id: string) {
       stat(priceText(c), `${new Date(c.startsAt).toLocaleDateString()} – ${new Date(c.endsAt).toLocaleDateString()}`, 'stat-price')),
     el('div', { class: 'card', id: 'delivery' }, el('h2', {}, 'Delivery'),
       el('p', {}, spend.deliveryBlockedBy ? (BLOCK[spend.deliveryBlockedBy] ?? spend.deliveryBlockedBy) : 'Delivering to tablets in your markets during your schedule.'),
-      el('p', { class: 'muted' }, `${c.markets.length ? c.markets.join(', ') : 'All markets'} · ${c.schedule.daysOfWeek.length === 7 ? 'every day' : c.schedule.daysOfWeek.map((d) => DAYS[d]).join(', ')} ${hhmm(c.schedule.startMinute)}–${c.schedule.endMinute >= 1440 ? '24:00' : hhmm(c.schedule.endMinute)} (${c.schedule.timezone}) · skip after ${c.skipDelaySeconds}s`)),
+      el('p', { class: 'muted' }, `${c.markets.length ? c.markets.join(', ') : 'All markets'} · ${c.schedule.daysOfWeek.length === 7 ? 'every day' : c.schedule.daysOfWeek.map((d) => DAYS[d]).join(', ')} ${hhmm(c.schedule.startMinute)}–${c.schedule.endMinute >= 1440 ? '24:00' : hhmm(c.schedule.endMinute)} (${c.schedule.timezone}) · skip after ${c.skipDelaySeconds}s`),
+      el('p', { class: 'muted', id: 'targeting-summary' }, targetingText(vocab, c))),
     el('div', { class: 'card' }, el('h2', {}, 'Results'), results,
       el('p', { class: 'muted' }, `Counted from validated plays only. ${Number(all.invalidEvents) ? `${all.invalidEvents} plays were rejected by validation (not billed).` : ''}`),
       btn('Download daily report (CSV)', () => act(() => download(`${base()}/campaigns/${id}/report?format=csv`, `${c.name.replace(/[^A-Za-z0-9]+/g, '-')}-daily.csv`)), 'btn', { id: 'download-report' })),

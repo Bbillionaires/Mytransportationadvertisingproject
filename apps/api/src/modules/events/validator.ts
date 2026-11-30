@@ -1,3 +1,4 @@
+import { adFit } from '../media/topics.js';
 import type { Db, Tx } from '../../db/pool.js';
 import { withTx } from '../../db/pool.js';
 import { isScheduleActive } from '../campaigns/schedule.js';
@@ -45,7 +46,7 @@ async function campaignChecks(tx: Tx, campaignId: string, creativeId: string, at
 /** Approved adjacent content attributes the ad to that content's creator; anything else is unattributed. */
 async function approvedVideo(tx: Tx, videoId: string | undefined) {
   if (!videoId) return null;
-  const v = await tx.query('SELECT id, creator_id, status, duration_ms FROM videos WHERE id = $1', [videoId]);
+  const v = await tx.query('SELECT v.id, v.creator_id, v.status, v.duration_ms, v.topics, cp.blocked_ad_categories FROM videos v JOIN creator_profiles cp ON cp.id = v.creator_id WHERE v.id = $1', [videoId]);
   return v.rows[0] ?? null;
 }
 
@@ -86,6 +87,12 @@ async function validateOne(tx: Tx, e: RawRow) {
       Object.assign(row, { campaign_id: cc.known ? p.campaignId : null, creative_id: cc.creative ? p.creativeId : null, skipped: !!p.skipped });
       const v = await approvedVideo(tx, p.contentVideoId);
       if (v && v.status === 'APPROVED') Object.assign(row, { video_id: v.id, creator_id: v.creator_id });
+      if (cc.campaign) {
+        // Brand safety and "only with these topics" (D-060): an ad shown where it was not allowed is not billable.
+        const fit = adFit({ category: cc.campaign.category, targetTopics: cc.campaign.target_topics, onlyMatching: cc.campaign.only_matching, excludedTopics: cc.campaign.excluded_topics },
+          v && v.status === 'APPROVED' ? { topics: v.topics, blockedAdCategories: v.blocked_ad_categories } : null);
+        if (!fit.allowed) reasons.push(fit.reason);
+      }
       if (cc.creative) {
         isVideoMedia = cc.creative.kind === 'VIDEO';
         if (!exposureIsPossible(x, cc.creative.duration_ms)) reasons.push('IMPOSSIBLE_DURATION');

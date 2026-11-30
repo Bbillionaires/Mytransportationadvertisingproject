@@ -148,9 +148,13 @@ async function main() {
     await dlgFill('daily', '25');
     await dlgFill('markets', 'Springfield');
     await dlgFill('destinationUrl', 'https://example.com/latte');
+    await page.click('#dlg #targeting summary');
+    await page.check('#dlg input[name="tt:FOOD_DRINK"]');
+    await page.check('#dlg input[name="xt:NEWS_EVENTS"]');
     await page.click('#dlg button:has-text("Create draft")');
     await page.waitForSelector('#campaign-name:has-text("Morning latte")');
     await page.waitForSelector('#delivery:has-text("add ads and submit")');
+    await page.waitForSelector('#targeting-summary:has-text("Prefers Food & drink videos; never after News & events videos")');
     const campaignId = (await q(`SELECT id FROM campaigns WHERE advertiser_org_id = $1`, [adv]))[0].id;
 
     step('submitting without ads is refused with a clear message');

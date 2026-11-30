@@ -204,7 +204,12 @@ async function main() {
     const river = mod.locator('form[data-case]:has-text("River walk")');
     await river.locator('textarea[name=note]').fill('Original and family friendly.');
     await river.locator('button:has-text("Approve video")').click();
+    await mod.waitForSelector('#toast:has-text("Pick 1 to 3 topics")'); // the reviewer confirms topics before approving
+    await river.locator('input[name="topic:TRAVEL"]').check();
+    await river.locator('input[name="topic:NATURE_OUTDOORS"]').check();
+    await river.locator('button:has-text("Approve video")').click();
     await mod.waitForSelector('#toast:has-text("Video approved")');
+    assert.deepEqual((await q(`SELECT topics FROM videos WHERE id = $1`, [riverVideo]))[0].topics, ['TRAVEL', 'NATURE_OUTDOORS'], 'reviewer-confirmed topics saved');
     const night = mod.locator('form[data-case]:has-text("Night market")');
     await night.locator('textarea[name=note]').fill('Visible brand logos throughout.');
     await night.locator('button:has-text("Reject video")').click();
@@ -290,6 +295,7 @@ async function main() {
     await sa.click('#upload-video');
     await sa.setInputFiles('#dlg input[type=file]', clip);
     await sa.fill('#dlg input[name=title]', 'Welcome aboard');
+    await sa.check('#dlg input[name="topic:LOCAL_CITY"]');
     for (let i = 0; i < 4; i++) await sa.check(`#dlg input[name=a${i}]`);
     await sa.click('#dlg button:has-text("Upload and submit")');
     await sa.waitForSelector('#toast:has-text("Uploaded")', { timeout: 60_000 });

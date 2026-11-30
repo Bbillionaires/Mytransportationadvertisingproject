@@ -5,6 +5,7 @@
  * AI pre-screen results are shown as advisory only — a person makes every decision (D-034).
  */
 import { can, currentUserId, openBusiness, team, type Section } from './main';
+import { checkGroup, loadVocab, targetingText, topicOptions } from './topics';
 import { act, api, btn, chip, dialog, download, el, errText, fmtDate, info, input, money, render, select, toast, type Kid } from './ui';
 
 export const staffSections: Section[] = [
@@ -69,7 +70,7 @@ function creativePreview(k: any): Kid {
 
 async function adReview() {
   await guard(async () => {
-    const q = await api('GET', '/v1/review/campaigns');
+    const [q, vocab] = await Promise.all([api('GET', '/v1/review/campaigns'), loadVocab()]);
     const cards = (q.campaigns as any[]).map((c) => {
       const pending = (c.creatives as any[]).filter((k) => k.status === 'PENDING_REVIEW');
       const decisions = pending.map((k) => el('div', { class: 'creative', 'data-creative': k.id },
@@ -83,6 +84,7 @@ async function adReview() {
       const form = el('form', { class: 'card review', 'data-campaign': c.id },
         el('div', { class: 'row-head' }, el('h2', {}, c.name), chip(label(c.category))),
         el('p', { class: 'muted' }, `${c.advertiserName} · ${c.pricingModel === 'CPM' ? `${money(c.rateMinor)} CPM` : `${money(c.rateMinor)} per qualified view`} · ${c.totalBudgetMinor ? `budget ${money(c.totalBudgetMinor)}` : 'no total budget'} · ${new Date(c.startsAt).toLocaleDateString()} – ${new Date(c.endsAt).toLocaleDateString()} · ${c.markets.join(', ') || 'all markets'}`),
+        el('p', { class: 'muted', 'data-targeting': '' }, targetingText(vocab, c)),
         c.destinationUrl ? el('p', { class: 'muted' }, 'Landing page: ', el('code', {}, c.destinationUrl)) : null,
         ...decisions,
         el('label', {}, 'Decision note (sent to the advertiser)', el('textarea', { name: 'note', required: '', minlength: '5', maxlength: '2000', rows: '2' })),
@@ -116,12 +118,13 @@ async function decideCreative(id: string, decision: 'APPROVE' | 'REJECT') {
 // ------------------------------------------------------------------ video moderation
 async function moderation() {
   await guard(async () => {
-    const [queue, appeals] = await Promise.all([api('GET', '/v1/moderation/queue'), api('GET', '/v1/moderation/appeals')]);
+    const [queue, appeals, vocab] = await Promise.all([api('GET', '/v1/moderation/queue'), api('GET', '/v1/moderation/appeals'), loadVocab()]);
     const cases = (queue.items as any[]).map((c) => {
       const f = el('form', { class: 'card review', 'data-case': c.id },
         el('div', { class: 'creative' }, el('video', { src: c.renditionUrl, controls: '', muted: '', preload: 'metadata', class: 'preview', poster: c.thumbnailUrl }),
           el('div', {}, el('h2', {}, c.title ?? 'Untitled'), el('p', { class: 'muted' }, `${c.channel ?? ''} · ${Math.round((c.duration_ms ?? 0) / 1000)} s · submitted ${fmtDate(c.created_at)}`),
             c.description ? el('p', {}, c.description) : null, ai(c.ai_recommendation), c.priority === 'HIGH' ? chip('high priority', 'err') : null)),
+        checkGroup('Topics (confirm or correct the creator’s choice, 1 to 3; used to match related ads)', 'topic', topicOptions(vocab), c.topics ?? []),
         el('fieldset', { class: 'reasons' }, el('legend', {}, 'Reasons (required when rejecting)'), ...REASONS.map((r) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'reason', value: r }), label(r)))),
         el('label', {}, 'Note (sent to the creator)', el('textarea', { name: 'note', required: '', minlength: '5', maxlength: '2000', rows: '2' })),
         el('div', { class: 'actions' }, el('button', { class: 'btn primary', type: 'submit', value: 'APPROVE' }, 'Approve video'), el('button', { class: 'btn danger', type: 'submit', value: 'REJECT' }, 'Reject video')));
@@ -131,7 +134,9 @@ async function moderation() {
         const d = new FormData(f);
         const reasons = d.getAll('reason').map(String);
         if (decision === 'REJECT' && !reasons.length) return toast('Pick at least one policy reason for a rejection.', true);
-        if (await act(() => api('POST', `/v1/moderation/cases/${c.id}/decision`, { decision, reasons: decision === 'REJECT' ? reasons : [], note: d.get('note') }), decision === 'APPROVE' ? 'Video approved.' : 'Video rejected.')) await moderation();
+        const topics = [...d.keys()].filter((k) => k.startsWith('topic:')).map((k) => k.slice(6));
+        if (decision === 'APPROVE' && (topics.length < 1 || topics.length > 3)) return toast('Pick 1 to 3 topics before approving.', true);
+        if (await act(() => api('POST', `/v1/moderation/cases/${c.id}/decision`, { decision, reasons: decision === 'REJECT' ? reasons : [], note: d.get('note'), ...(decision === 'APPROVE' ? { topics } : {}) }), decision === 'APPROVE' ? 'Video approved.' : 'Video rejected.')) await moderation();
       });
       return f;
     });

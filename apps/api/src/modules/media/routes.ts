@@ -16,6 +16,10 @@ import { loadOrg } from '../orgs/routes.js';
 import { MODERATION_POLICY_VERSION, screenText, summarize, type ProviderResult } from './moderation.js';
 import { isVideo, sniff } from './sniff.js';
 import { LocalMediaStore, uploadPartKey } from './storage.js';
+import { TOPIC_CODES, VIDEO_TOPICS } from './topics.js';
+import { ALLOWED_CATEGORIES } from '../campaigns/routes.js';
+
+const topicList = (max: number) => z.array(z.enum(TOPIC_CODES as [string, ...string[]])).max(max).transform((a) => [...new Set(a)]);
 
 export const RIGHTS_ATTESTATION_V1 = [
   'I own, or hold a written license for, every video, image, music and audio element in this upload, for public display in vehicles.',
@@ -171,14 +175,33 @@ export async function mediaRoutes(app: FastifyInstance, { db, config }: { db: Db
   app.get('/v1/orgs/:orgId/channels', async (req) => {
     const { orgId } = parse(z.object({ orgId: uuid }), req.params);
     await authorize(db, req, 'creator.read', orgId);
-    return { items: (await db.query('SELECT id, display_name, monetization_status, created_at FROM creator_profiles WHERE org_id = $1 ORDER BY created_at', [orgId])).rows };
+    return { items: (await db.query('SELECT id, display_name, monetization_status, blocked_ad_categories, created_at FROM creator_profiles WHERE org_id = $1 ORDER BY created_at', [orgId])).rows };
+  });
+
+  /** Topic and ad-category vocabularies for forms (public, static). */
+  app.get('/v1/topics', async () => ({
+    videoTopics: TOPIC_CODES.map((code) => ({ code, label: VIDEO_TOPICS[code] })),
+    adCategories: ALLOWED_CATEGORIES.filter((c) => c !== 'GENERAL'),
+  }));
+
+  /** Brand safety: ad categories this channel does not want shown next to its videos. */
+  app.patch('/v1/orgs/:orgId/channels/:id', async (req) => {
+    const { orgId, id } = parse(z.object({ orgId: uuid, id: uuid }), req.params);
+    await authorize(db, req, 'creator.manage', orgId);
+    const b = parse(z.object({ blockedAdCategories: z.array(z.enum(ALLOWED_CATEGORIES)).max(20).transform((a) => [...new Set(a)]) }), req.body);
+    return withTx(db, async (tx) => {
+      const u = await tx.query(`UPDATE creator_profiles SET blocked_ad_categories = $3 WHERE id = $1 AND org_id = $2 RETURNING id, display_name, monetization_status, blocked_ad_categories`, [id, orgId, b.blockedAdCategories]);
+      if (!u.rows[0]) throw notFound('channel not found');
+      await audit(tx, actorOf(req), 'channel.ad_blocks_changed', { type: 'creator_profile', id, orgId }, { blockedAdCategories: b.blockedAdCategories });
+      return u.rows[0];
+    });
   });
 
   app.get('/v1/orgs/:orgId/videos', async (req) => {
     const { orgId } = parse(z.object({ orgId: uuid }), req.params);
     await authorize(db, req, 'creator.read', orgId);
     const r = await db.query(
-      `SELECT v.id, v.creator_id, v.title, v.status, v.duration_ms, v.created_at, a.thumbnail_key,
+      `SELECT v.id, v.creator_id, v.title, v.status, v.duration_ms, v.created_at, v.topics, v.topics_confirmed_at, a.thumbnail_key,
               (SELECT json_build_object('id', ap.id, 'status', ap.status, 'createdAt', ap.created_at, 'decidedAt', ap.decided_at)
                  FROM moderation_appeals ap WHERE ap.video_id = v.id ORDER BY ap.created_at DESC LIMIT 1) AS appeal,
               (SELECT json_build_object('decision', decision, 'reasons', decision_reasons, 'note', decision_note, 'decidedAt', decided_at)
@@ -194,7 +217,7 @@ export async function mediaRoutes(app: FastifyInstance, { db, config }: { db: Db
     const { orgId } = parse(z.object({ orgId: uuid }), req.params);
     const auth = await authorize(db, req, 'creator.manage', orgId);
     const b = parse(z.object({
-      channelId: uuid, uploadId: uuid, title: z.string().min(1).max(200), description: z.string().max(5000).optional(),
+      channelId: uuid, uploadId: uuid, title: z.string().min(1).max(200), description: z.string().max(5000).optional(), topics: topicList(3).default([]),
       attestation: z.object({ statementVersion: z.literal('RIGHTS_ATTESTATION_V1'), ownsOrLicensedAllMedia: z.literal(true), noThirdPartyPlatformContent: z.literal(true), consentOfPeopleShown: z.literal(true), familyFriendly: z.literal(true) }),
     }), req.body);
     const out = await withTx(db, async (tx) => {
@@ -206,8 +229,8 @@ export async function mediaRoutes(app: FastifyInstance, { db, config }: { db: Db
       if (up.status === 'FAILED') throw unprocessable(`upload failed: ${up.error}`);
       const asset = (await tx.query('SELECT * FROM media_assets WHERE upload_id = $1', [up.id])).rows[0];
       const v = await tx.query(
-        `INSERT INTO videos (creator_id, title, description, upload_id, status, asset_id, media_key, duration_ms, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [b.channelId, b.title, b.description ?? null, up.id, asset ? 'PENDING_REVIEW' : 'PROCESSING', asset?.id ?? null, asset?.rendition_key ?? null, asset?.duration_ms ?? null, auth.userId]);
+        `INSERT INTO videos (creator_id, title, description, upload_id, status, asset_id, media_key, duration_ms, created_by, topics) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [b.channelId, b.title, b.description ?? null, up.id, asset ? 'PENDING_REVIEW' : 'PROCESSING', asset?.id ?? null, asset?.rendition_key ?? null, asset?.duration_ms ?? null, auth.userId, b.topics]);
       await tx.query(
         `INSERT INTO rights_attestations (video_id, statement_version, statement_sha256, owns_or_licensed_all_media, no_third_party_platform_content, consent_of_people_shown, family_friendly, attested_by, ip)
          VALUES ($1,'RIGHTS_ATTESTATION_V1',$2,true,true,true,true,$3,$4)`, [v.rows[0].id, ATTESTATION_SHA, auth.userId, req.ip]);
@@ -270,7 +293,7 @@ export async function mediaRoutes(app: FastifyInstance, { db, config }: { db: Db
     await authorize(db, req, 'content.review');
     const r = await db.query(
       `SELECT mc.id, mc.subject_type, mc.subject_id, mc.ai_recommendation, mc.priority, mc.scores, mc.findings, mc.created_at,
-              a.rendition_key, a.thumbnail_key, a.duration_ms, v.title, v.description, cp.display_name AS channel, cp.org_id AS creator_org_id
+              a.rendition_key, a.thumbnail_key, a.duration_ms, v.title, v.description, v.topics, cp.display_name AS channel, cp.org_id AS creator_org_id
          FROM moderation_cases mc JOIN media_assets a ON a.id = mc.asset_id
          LEFT JOIN videos v ON mc.subject_type = 'VIDEO' AND v.id = mc.subject_id
          LEFT JOIN creator_profiles cp ON cp.id = v.creator_id
@@ -281,7 +304,8 @@ export async function mediaRoutes(app: FastifyInstance, { db, config }: { db: Db
   app.post('/v1/moderation/cases/:id/decision', async (req) => {
     const auth = await authorize(db, req, 'content.review');
     const { id } = parse(z.object({ id: uuid }), req.params);
-    const b = parse(z.object({ decision: z.enum(['APPROVE', 'REJECT']), reasons: z.array(z.enum(POLICY_REASONS)).max(10).default([]), note: z.string().min(5).max(2000) }), req.body);
+    const b = parse(z.object({ decision: z.enum(['APPROVE', 'REJECT']), reasons: z.array(z.enum(POLICY_REASONS)).max(10).default([]), note: z.string().min(5).max(2000),
+      topics: topicList(3).optional() }), req.body);
     if (b.decision === 'REJECT' && b.reasons.length === 0) throw badRequest('a rejection must cite at least one policy reason');
     return withTx(db, async (tx) => {
       const c = (await tx.query('SELECT * FROM moderation_cases WHERE id = $1 FOR UPDATE', [id])).rows[0];
@@ -293,8 +317,24 @@ export async function mediaRoutes(app: FastifyInstance, { db, config }: { db: Db
       await tx.query(`UPDATE moderation_cases SET status = 'DECIDED', decision = $2, decision_reasons = $3, decision_note = $4, decided_by = $5, decided_at = now() WHERE id = $1`,
         [id, b.decision, b.reasons, b.note, auth.userId]);
       await tx.query(`UPDATE videos SET status = $2 WHERE id = $1`, [v.id, b.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED']);
+      // The reviewer confirms (or corrects) the creator's topics, so creators cannot mislabel videos to attract ads.
+      if (b.decision === 'APPROVE') await tx.query(`UPDATE videos SET topics = $2, topics_confirmed_by = $3, topics_confirmed_at = now() WHERE id = $1`, [v.id, b.topics ?? v.topics, auth.userId]);
       await audit(tx, actorOf(req), `moderation.${b.decision.toLowerCase()}`, { type: 'video', id: v.id, orgId: v.org_id }, { caseId: id, reasons: b.reasons, aiRecommendation: c.ai_recommendation });
       return { caseId: id, videoId: v.id, videoStatus: b.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED' };
+    });
+  });
+
+  /** Staff correct a video's topics at any time (for example a live video that is attracting the wrong ads). */
+  app.patch('/v1/videos/:id/topics', async (req) => {
+    const auth = await authorize(db, req, 'content.review');
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const b = parse(z.object({ topics: topicList(3) }), req.body);
+    return withTx(db, async (tx) => {
+      const u = await tx.query(`UPDATE videos v SET topics = $2, topics_confirmed_by = $3, topics_confirmed_at = now() FROM creator_profiles cp
+                                 WHERE v.id = $1 AND cp.id = v.creator_id RETURNING v.id, v.topics, cp.org_id`, [id, b.topics, auth.userId]);
+      if (!u.rows[0]) throw notFound('video not found');
+      await audit(tx, actorOf(req), 'video.topics_changed', { type: 'video', id, orgId: u.rows[0].org_id }, { topics: b.topics });
+      return { id, topics: u.rows[0].topics };
     });
   });
 

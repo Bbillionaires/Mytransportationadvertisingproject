@@ -6,6 +6,7 @@
 import { base, can, poll, team, type Section } from './main';
 import { act, api, btn, chip, closeDialog, dialog, download, el, errText, fmtDate, input, money, render, select, toast, type Kid } from './ui';
 import { uploadFile } from './upload';
+import { CATEGORY_LABELS, categoryOptions, checkGroup, loadVocab, picked, topicNames, topicOptions } from './topics';
 
 export const creatorSections: Section[] = [
   { id: 'overview', title: 'Overview', perm: 'creator.read', view: () => overview() },
@@ -15,9 +16,9 @@ export const creatorSections: Section[] = [
   { id: 'team', title: 'Team', perm: 'org.members.manage', view: () => team(['creator_owner']) },
 ];
 
-interface Channel { id: string; display_name: string; monetization_status: 'PENDING' | 'ELIGIBLE' | 'SUSPENDED' | 'TERMINATED' }
+interface Channel { id: string; display_name: string; monetization_status: 'PENDING' | 'ELIGIBLE' | 'SUSPENDED' | 'TERMINATED'; blocked_ad_categories: string[] }
 interface Video {
-  id: string; creator_id: string; title: string; status: string; duration_ms: number | null; created_at: string; thumbnailUrl: string | null;
+  id: string; creator_id: string; title: string; status: string; duration_ms: number | null; created_at: string; thumbnailUrl: string | null; topics: string[]; topics_confirmed_at: string | null;
   moderation: { decision: string; reasons: string[] | null; note: string | null; decidedAt: string } | null;
   takedowns: Array<{ id: string; status: string; receivedAt: string; work: string; restoreEligibleAt: string | null }> | null;
   appeal: { id: string; status: string; createdAt: string } | null;
@@ -57,7 +58,9 @@ async function overview() {
   }
   const views = (perf.items as any[]).reduce((a, x) => a + x.qualifiedViews, 0), hours = (perf.items as any[]).reduce((a, x) => a + x.watchHours, 0);
   render(el('h1', {}, 'Overview'),
-    ...channels.map((c) => { const m = MONETIZATION[c.monetization_status]!; return el('div', { class: 'card', id: 'channel' }, el('div', { class: 'row-head' }, el('h2', {}, c.display_name), chip(m[0], m[2])), el('p', { class: 'muted' }, m[1])); }),
+    ...channels.map((c) => { const m = MONETIZATION[c.monetization_status]!; return el('div', { class: 'card', id: 'channel' }, el('div', { class: 'row-head' }, el('h2', {}, c.display_name), chip(m[0], m[2])), el('p', { class: 'muted' }, m[1]),
+      el('p', { id: 'ad-blocks' }, el('strong', {}, 'Ads never shown next to your videos: '), c.blocked_ad_categories.length ? c.blocked_ad_categories.map((x) => CATEGORY_LABELS[x] ?? x).join(', ') : 'none (all approved ad categories)', ' ',
+        can('creator.manage') ? btn('Change', () => adBlocks(c), 'btn small', { id: 'change-ad-blocks' }) : null)); }),
     el('div', { class: 'grid' },
       stat(String(count('APPROVED')), 'Videos live', 'stat-live'), stat(String(count('PENDING_REVIEW') + count('PROCESSING')), 'In review or processing', 'stat-review'),
       stat(views.toLocaleString(), 'Qualified views, last 30 days', 'stat-views'), stat(hours.toFixed(1), 'Watch hours, last 30 days', 'stat-hours'),
@@ -70,7 +73,7 @@ async function overview() {
 
 // ------------------------------------------------------------------ videos
 async function videos() {
-  const [channels, list] = await Promise.all([loadChannels(), loadVideos()]);
+  const [channels, list, vocab] = await Promise.all([loadChannels(), loadVideos(), loadVocab()]);
   const manage = can('creator.manage') && can('media.upload');
   const rows = list.map((v) => {
     const notice = v.takedowns?.find((t) => t.status === 'ACTIONED' || t.status === 'COUNTER_NOTICED');
@@ -82,7 +85,8 @@ async function videos() {
       : `Copyright notice received ${new Date(notice.receivedAt).toLocaleDateString()} for “${notice.work}”.`));
     return el('tr', { 'data-title': v.title },
       el('td', {}, v.thumbnailUrl ? el('img', { src: v.thumbnailUrl, alt: '', class: 'thumb', loading: 'lazy' }) : el('div', { class: 'thumb' })),
-      el('td', {}, el('div', {}, v.title), el('div', { class: 'sub' }, `${dur(v.duration_ms)} · uploaded ${new Date(v.created_at).toLocaleDateString()}`)),
+      el('td', {}, el('div', {}, v.title), el('div', { class: 'sub' }, `${dur(v.duration_ms)} · uploaded ${new Date(v.created_at).toLocaleDateString()}`),
+        v.topics?.length ? el('div', { class: 'topic-list' }, `Topics: ${topicNames(vocab, v.topics)}${v.topics_confirmed_at ? '' : ' (confirmed at review)'}`) : null),
       el('td', {}, vchip(v.status), ...why),
       el('td', {}, el('div', { class: 'actions' },
         manage && v.status === 'REJECTED' && !v.appeal ? btn('Appeal', () => appeal(v), 'btn small') : null,
@@ -97,7 +101,7 @@ async function videos() {
 }
 
 async function upload(channels: Channel[]) {
-  const att = await api('GET', '/v1/rights/attestation');
+  const [att, vocab] = await Promise.all([api('GET', '/v1/rights/attestation'), loadVocab()]);
   const lines = String(att.text).split('\n');
   const file = el('input', { type: 'file', name: 'file', required: '', accept: 'video/mp4,video/quicktime,video/webm', id: 'file' });
   const checks = lines.slice(0, 4).map((t, i) => el('label', { class: 'check attest' }, el('input', { type: 'checkbox', name: `a${i}`, value: '1', required: '' }), t));
@@ -107,10 +111,13 @@ async function upload(channels: Channel[]) {
     el('label', {}, 'File', file),
     input('Title', { name: 'title', required: '', maxlength: '200' }),
     el('label', {}, 'Description (optional)', el('textarea', { name: 'description', maxlength: '5000', rows: '3' })),
+    checkGroup('Topics: pick 1 to 3 (used to show related ads; the reviewer confirms them)', 'topic', topicOptions(vocab), [], 'upload-topics'),
     el('fieldset', { class: 'attestation' }, el('legend', {}, 'Rights statement (required)'), ...checks, el('p', { class: 'muted small' }, lines[4] ?? '')),
   ], 'Upload and submit');
   const f = (file as HTMLInputElement).files?.[0];
   if (!v || !f) return;
+  const topics = picked(v, 'topic');
+  if (topics.length < 1 || topics.length > 3) { toast('Pick 1 to 3 topics for your video.', true); return; }
   const progress = el('progress', { max: '100', value: '0', id: 'upload-progress' }) as HTMLProgressElement;
   const statusLine = el('p', { class: 'muted', id: 'upload-status' });
   const d = document.querySelector('#dlg') as HTMLDialogElement;
@@ -118,12 +125,22 @@ async function upload(channels: Channel[]) {
   d.showModal();
   try {
     const uploadId = await uploadFile(base(), f, (pct) => { progress.value = pct; statusLine.textContent = `Uploading… ${pct}%`; }, (t) => { statusLine.textContent = t; });
-    await api('POST', `${base()}/videos`, { channelId: v.channelId, uploadId, title: v.title, ...(v.description ? { description: v.description } : {}),
+    await api('POST', `${base()}/videos`, { channelId: v.channelId, uploadId, title: v.title, topics, ...(v.description ? { description: v.description } : {}),
       attestation: { statementVersion: att.version, ownsOrLicensedAllMedia: true, noThirdPartyPlatformContent: true, consentOfPeopleShown: true, familyFriendly: true } });
     await closeDialog();
     toast('Uploaded. We are processing the video; then a reviewer checks it (usually within one business day).');
   } catch (e) { await closeDialog(); toast(errText(e), true); }
   await videos();
+}
+
+/** Brand safety: ad categories the channel does not want next to its videos. */
+async function adBlocks(c: Channel) {
+  const vocab = await loadVocab();
+  const v = await dialog('Ads next to your videos', [
+    el('p', { class: 'muted' }, 'Tick the kinds of ads you never want shown right after your videos. Everything else that passed our ad review may play. Blocking many categories can mean fewer ads, and lower earnings, next to your videos.'),
+    checkGroup('Never show ads for', 'block', categoryOptions(vocab), c.blocked_ad_categories, 'block-categories'),
+  ], 'Save');
+  if (v && await act(() => api('PATCH', `${base()}/channels/${c.id}`, { blockedAdCategories: picked(v, 'block') }), 'Saved.')) await overview();
 }
 
 async function appeal(v: Video) {

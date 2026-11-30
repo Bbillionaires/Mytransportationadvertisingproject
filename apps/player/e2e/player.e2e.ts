@@ -140,12 +140,16 @@ async function main() {
   const studio = await org('CREATOR_STUDIO', 'City Walks');
   const creator = (await q(`INSERT INTO creator_profiles (org_id, display_name, monetization_status) VALUES ($1,'City Walks','ELIGIBLE') RETURNING id`, [studio]))[0].id;
   const contentAsset = await asset(studio, 6, 'teal');
-  const videoId = (await q(`INSERT INTO videos (creator_id, title, status, duration_ms, media_key, asset_id) VALUES ($1,'Downtown murals','APPROVED',6000,$2,$3) RETURNING id`, [creator, `assets/${contentAsset}/720p.mp4`, contentAsset]))[0].id;
+  const videoId = (await q(`INSERT INTO videos (creator_id, title, status, duration_ms, media_key, asset_id, topics) VALUES ($1,'Downtown murals','APPROVED',6000,$2,$3,'{ARTS_CULTURE}') RETURNING id`, [creator, `assets/${contentAsset}/720p.mp4`, contentAsset]))[0].id;
   const adAsset = await asset(adv, 5, 'orange');
   const campaign = (await q(`INSERT INTO campaigns (advertiser_org_id, name, status, starts_at, ends_at, pricing_model, rate_minor, markets, destination_url, skip_delay_seconds)
                              VALUES ($1,'Morning latte','APPROVED', now() - interval '1 hour', now() + interval '1 day','CPQV',50,'{Springfield}','https://example.com/offer',2) RETURNING id`, [adv]))[0].id;
   await q(`INSERT INTO creatives (campaign_id, kind, status, duration_ms, media_key, asset_id, headline) VALUES ($1,'VIDEO','APPROVED',5000,$2,$3,'Fresh coffee')`, [campaign, `assets/${adAsset}/720p.mp4`, adAsset]);
   await q(`INSERT INTO creatives (campaign_id, kind, status, headline) VALUES ($1,'BANNER','APPROVED','2-for-1 lattes today')`, [campaign]);
+  // Brand safety (D-060): a top-priority campaign that excludes the only video's topic must never play on this tablet.
+  const blocked = (await q(`INSERT INTO campaigns (advertiser_org_id, name, status, category, starts_at, ends_at, pricing_model, rate_minor, markets, priority, excluded_topics)
+                            VALUES ($1,'Car deals','APPROVED','AUTOMOTIVE', now() - interval '1 hour', now() + interval '1 day','CPM',1000,'{Springfield}',10,'{ARTS_CULTURE}') RETURNING id`, [adv]))[0].id;
+  await q(`INSERT INTO creatives (campaign_id, kind, status, headline) VALUES ($1,'BANNER','APPROVED','Zero-down car deals')`, [blocked]);
   await api('POST', `/v1/orgs/${adv}/campaigns/${campaign}/commission-offers`, { name: '10%', kind: 'PERCENT_OF_SALE', rateBps: 1000, couponDescription: 'Free cookie',
     validFrom: new Date(Date.now() - 60_000).toISOString(), validTo: new Date(Date.now() + 86_400_000).toISOString() }, advAdmin.h);
   await api('POST', `/v1/orgs/${adv}/campaigns/${campaign}/geofences`, { name: 'Main St Cafe', message: 'Fresh coffee two blocks away', ...HERE, radiusM: 300 }, advAdmin.h);
@@ -252,6 +256,7 @@ async function main() {
     const expectedInvalid = (e: any) => (e.type === 'CLICK' && e.reasons.includes('DUPLICATE_CLICK')) || e.type === 'ACTIVE_SEGMENT'
       || (e.reasons.length === 1 && e.reasons[0] === 'DEVICE_NOT_ACTIVE');
     const bad = ev.filter((e) => e.status !== 'VALID' && !expectedInvalid(e));
+    assert.equal((await q(`SELECT count(*)::int n FROM validated_events WHERE device_id = $1 AND campaign_id = $2`, [deviceId, blocked]))[0].n, 0, 'an ad excluded from this video topic never played, despite top priority');
     assert.deepEqual(bad, [], 'no unexpected invalid events');
     step('when a campaign ends, the tablet deletes its cached copy of the ad (expiry enforcement)');
     const adKey = `assets/${adAsset}/720p.mp4`;

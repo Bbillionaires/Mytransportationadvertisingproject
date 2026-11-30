@@ -14,6 +14,9 @@ import { campaignMetrics } from '../events/aggregate.js';
 import { isValidTimezone } from './schedule.js';
 import { advertiserAvailableMilli, campaignSpend, COUNTABLE, nextPlayBlock, unitMilli } from './budget.js';
 import { toCsv } from '../../lib/csv.js';
+import { TOPIC_CODES } from '../media/topics.js';
+
+const topics = (max: number) => z.array(z.enum(TOPIC_CODES as [string, ...string[]])).max(max).transform((a) => [...new Set(a)]);
 
 export const ALLOWED_CATEGORIES = ['GENERAL', 'FOOD_DRINK', 'RETAIL', 'ENTERTAINMENT', 'TRAVEL', 'LOCAL_SERVICES', 'AUTOMOTIVE', 'TECHNOLOGY', 'EDUCATION', 'HEALTH_WELLNESS', 'FINANCIAL_SERVICES', 'NONPROFIT'] as const;
 /** Refused outright until legal sets jurisdiction-specific rules (DECISIONS.md D-031). */
@@ -41,7 +44,8 @@ const campaignCreate = z.object({
   markets: z.array(z.string().min(1).max(100)).max(50).default([]), frequencyCapPerHour: z.number().int().min(1).max(60).optional(),
   priority: z.number().int().min(1).max(10).default(5), skipDelaySeconds: z.number().int().min(0).max(60).default(5), ...scheduleFields,
   totalBudgetMinor: minor.optional(), dailyBudgetMinor: minor.optional(),
-}).refine((v) => new Date(v.endsAt) > new Date(v.startsAt), 'endsAt must be after startsAt').refine((v) => v.startMinute !== v.endMinute, 'startMinute and endMinute must differ')
+  targetTopics: topics(10).default([]), onlyMatching: z.boolean().default(false), excludedTopics: topics(20).default([]),
+}).refine((v) => !v.onlyMatching || v.targetTopics.length > 0, 'pick at least one topic to show only with those topics').refine((v) => new Date(v.endsAt) > new Date(v.startsAt), 'endsAt must be after startsAt').refine((v) => v.startMinute !== v.endMinute, 'startMinute and endMinute must differ')
   .refine((v) => v.rateMinor > 0n, 'rateMinor must be positive')
   .refine((v) => (v.totalBudgetMinor ?? 1n) > 0n && (v.dailyBudgetMinor ?? 1n) > 0n, 'budgets must be positive');
 
@@ -52,13 +56,17 @@ const campaignPatch = z.object({
   timezone: z.string().refine(isValidTimezone, 'unknown IANA time zone'), daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1).max(7),
   startMinute: z.number().int().min(0).max(1439), endMinute: z.number().int().min(1).max(1440),
   totalBudgetMinor: minor.nullable(), dailyBudgetMinor: minor.nullable(),
+  targetTopics: topics(10), onlyMatching: z.boolean(), excludedTopics: topics(20),
 }).partial();
 
 const COLUMN: Record<string, string> = {
   name: 'name', category: 'category', pricingModel: 'pricing_model', rateMinor: 'rate_minor', startsAt: 'starts_at', endsAt: 'ends_at', destinationUrl: 'destination_url',
   markets: 'markets', frequencyCapPerHour: 'frequency_cap_per_hour', priority: 'priority', skipDelaySeconds: 'skip_delay_seconds', timezone: 'timezone',
   daysOfWeek: 'days_of_week', startMinute: 'start_minute', endMinute: 'end_minute', totalBudgetMinor: 'total_budget_minor', dailyBudgetMinor: 'daily_budget_minor',
+  targetTopics: 'target_topics', onlyMatching: 'only_matching', excludedTopics: 'excluded_topics',
 };
+/** Where an ad may run is reviewed with the campaign, so targeting is frozen once submitted (like markets and schedule). */
+const TARGETING = ['targetTopics', 'onlyMatching', 'excludedTopics'];
 
 const creativeCreate = z.object({
   name: z.string().min(1).max(200), kind: z.enum(['VIDEO', 'BANNER', 'DISPLAY']),
@@ -75,6 +83,7 @@ const toApi = (c: any) => c && ({
   priority: c.priority, skipDelaySeconds: c.skip_delay_seconds, schedule: { timezone: c.timezone, daysOfWeek: c.days_of_week, startMinute: c.start_minute, endMinute: c.end_minute },
   totalBudgetMinor: c.total_budget_minor === null ? null : String(c.total_budget_minor), dailyBudgetMinor: c.daily_budget_minor === null ? null : String(c.daily_budget_minor),
   submittedAt: c.submitted_at, reviewedAt: c.reviewed_at, reviewNote: c.review_note, createdAt: c.created_at,
+  targetTopics: c.target_topics, onlyMatching: c.only_matching, excludedTopics: c.excluded_topics,
 });
 const creativeApi = (c: any) => ({ id: c.id, campaignId: c.campaign_id, name: c.name, kind: c.kind, status: c.status, durationMs: c.duration_ms, headline: c.headline,
   bodyText: c.body_text, mediaKey: c.media_key, destinationUrl: c.destination_url, reviewNote: c.review_note });
@@ -127,11 +136,11 @@ export async function campaignRoutes(app: FastifyInstance, { db, config }: { db:
     const r = await withTx(db, async (tx) => {
       const c = await tx.query(
         `INSERT INTO campaigns (advertiser_org_id, name, category, pricing_model, rate_minor, currency, starts_at, ends_at, destination_url, markets, frequency_cap_per_hour,
-           priority, skip_delay_seconds, timezone, days_of_week, start_minute, end_minute, created_by, total_budget_minor, daily_budget_minor)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
+           priority, skip_delay_seconds, timezone, days_of_week, start_minute, end_minute, created_by, total_budget_minor, daily_budget_minor, target_topics, only_matching, excluded_topics)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
         [orgId, b.name, b.category, b.pricingModel, b.rateMinor.toString(), b.currency, b.startsAt, b.endsAt, b.destinationUrl ?? null, b.markets, b.frequencyCapPerHour ?? null,
          b.priority, b.skipDelaySeconds, b.timezone, [...new Set(b.daysOfWeek)].sort(), b.startMinute, b.endMinute, auth.userId,
-         b.totalBudgetMinor?.toString() ?? null, b.dailyBudgetMinor?.toString() ?? null]);
+         b.totalBudgetMinor?.toString() ?? null, b.dailyBudgetMinor?.toString() ?? null, b.targetTopics, b.onlyMatching, b.excludedTopics]);
       await audit(tx, actorOf(req), 'campaign.created', { type: 'campaign', id: c.rows[0].id, orgId }, { name: b.name });
       return c.rows[0];
     });
@@ -158,7 +167,9 @@ export async function campaignRoutes(app: FastifyInstance, { db, config }: { db:
     const keys = Object.keys(b) as (keyof typeof b)[];
     if (!keys.length) throw unprocessable('nothing to update');
     return withTx(db, async (tx) => {
-      await ownedCampaign(tx, orgId, id, true);
+      const before = await ownedCampaign(tx, orgId, id, true);
+      if (!['DRAFT', 'REJECTED'].includes(before.status) && keys.some((k) => TARGETING.includes(k))) throw conflict('topic targeting of a submitted campaign cannot change; create a new campaign');
+      if ((b.onlyMatching ?? before.only_matching) && !(b.targetTopics ?? before.target_topics).length) throw unprocessable('pick at least one topic to show only with those topics');
       if ((b.totalBudgetMinor ?? 1n) <= 0n || (b.dailyBudgetMinor ?? 1n) <= 0n) throw unprocessable('budgets must be positive');
       const vals = keys.map((k) => { const v = b[k]; return typeof v === 'bigint' ? v.toString() : k === 'daysOfWeek' ? [...new Set(v as number[])].sort() : v; });
       const set = keys.map((k, i) => `${COLUMN[k]} = $${i + 3}`).join(', ');

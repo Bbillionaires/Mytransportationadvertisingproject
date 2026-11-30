@@ -518,3 +518,12 @@ Dev-only note: vitest 3 reports advisories (test runner only, never shipped); up
 |---|---|---|
 | Worker checks System health every 10 minutes and emails verified platform super admins (+ `HEALTH_ALERT_EMAILS`) when a check turns red, reminds every 6 hours while red, and sends "resolved" on recovery; launch-checklist to-dos never alert; state survives restarts (migration 0022) | ✅ | `alerts.test.ts` |
 Limit: the worker sends the alerts, so a stopped worker can't report itself; Railway's crash emails to the project owner cover that case.
+
+## 2026-11-30 — Session 32: Admin uploads, ad relevance and brand safety
+| Item | Status | Evidence |
+|---|---|---|
+| Admins create a business (creator, advertiser, fleet) and open any business to work in it (upload videos and ads, campaigns, team) with a visible "working as staff" bar; a staff-created creator business gets its channel | ✅ live | `staff.e2e.ts` (creates "Azoth Originals", uploads a real video through ffmpeg, opens an advertiser) |
+| Video topics (1–3): creator proposes at upload, moderator confirms or corrects on approval, staff can correct later (D-060) | ✅ | `relevance.test.ts`, `creator.e2e.ts`, `staff.e2e.ts` |
+| Campaign targeting: preferred topics (or topics implied by category), "only after these topics", excluded topics; frozen after submission; shown to the ad reviewer | ✅ | `relevance.test.ts`, `advertiser.e2e.ts` |
+| Creators block ad categories next to their videos | ✅ | `relevance.test.ts`, `creator.e2e.ts` |
+| Tablet ranks allowed ads by topic match then priority; validator refuses to bill a play that breaks exclusions, blocks or "only these topics" | ✅ | `relevance.test.ts` (billing), `player.e2e.ts` (top-priority excluded ad never plays) |

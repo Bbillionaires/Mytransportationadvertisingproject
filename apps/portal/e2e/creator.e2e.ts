@@ -112,6 +112,14 @@ async function main() {
     await page.waitForSelector('#channel:has-text("Not yet earning")');
     await page.waitForSelector('#todo:has-text("Upload your first video")');
 
+    step('brand safety: the creator blocks car ads next to their videos');
+    await page.waitForSelector('#ad-blocks:has-text("none")');
+    await page.click('#change-ad-blocks');
+    await page.check('#dlg input[name="block:AUTOMOTIVE"]');
+    await page.click('#dlg button:has-text("Save")');
+    await page.waitForSelector('#ad-blocks:has-text("Automotive")');
+    assert.deepEqual((await q(`SELECT blocked_ad_categories FROM creator_profiles cp JOIN memberships m ON m.org_id = cp.org_id JOIN users u ON u.id = m.user_id WHERE u.email = $1`, [email]))[0].blocked_ad_categories, ['AUTOMOTIVE']);
+
     step('upload a video: the rights statement must be accepted; the video is processed by ffmpeg then queued for review');
     await nav('Videos');
     await page.click('#upload-video');
@@ -121,7 +129,16 @@ async function main() {
     assert.ok(await page.locator('#dlg[open] fieldset.attestation').isVisible(), 'cannot submit without the rights statement');
     for (let i = 0; i < 4; i++) await page.check(`#dlg input[name=a${i}]`);
     await page.click('#dlg button:has-text("Upload and submit")');
+    await page.waitForSelector('#toast:has-text("Pick 1 to 3 topics")'); // topics are required
+    await page.click('#upload-video');
+    await page.setInputFiles('#dlg input[type=file]', videoFile(10, 'purple', 'murals.mp4'));
+    await page.fill('#dlg input[name=title]', 'Downtown murals');
+    for (let i = 0; i < 4; i++) await page.check(`#dlg input[name=a${i}]`);
+    await page.check('#dlg input[name="topic:ARTS_CULTURE"]');
+    await page.check('#dlg input[name="topic:LOCAL_CITY"]');
+    await page.click('#dlg button:has-text("Upload and submit")');
     await page.waitForSelector('#toast:has-text("Uploaded")', { timeout: 60_000 });
+    await page.waitForSelector('#videos tr[data-title="Downtown murals"]:has-text("Topics: Local & city life, Arts & culture")');
     await page.waitForSelector('#videos tr[data-title="Downtown murals"] .chip:has-text("In review")', { timeout: 30_000 });
     const [att] = await q(`SELECT ra.statement_version FROM rights_attestations ra JOIN videos v ON v.id = ra.video_id WHERE v.title = 'Downtown murals'`);
     assert.equal(att.statement_version, 'RIGHTS_ATTESTATION_V1', 'attestation stored');
@@ -141,6 +158,7 @@ async function main() {
     await page.setInputFiles('#dlg input[type=file]', videoFile(12, 'navy', 'river.mp4'));
     await page.fill('#dlg input[name=title]', 'River walk');
     await page.fill('#dlg textarea[name=description]', 'A calm walk along the river.');
+    await page.check('#dlg input[name="topic:NATURE_OUTDOORS"]');
     for (let i = 0; i < 4; i++) await page.check(`#dlg input[name=a${i}]`);
     await page.click('#dlg button:has-text("Upload and submit")');
     await page.waitForSelector('#toast:has-text("Uploaded")', { timeout: 60_000 });

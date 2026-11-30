@@ -71,3 +71,5 @@ For each campaign with unbilled valid events, it allocates one window from the e
 ## 5. Operations
 - Run `npm run jobs:validate-events -w @rmn/api` every minute. It is a single runner (advisory lock) and processes events in a deterministic order: per tablet, playback before active segments, in time order.
 - Raw events are retained ≥ 13 months for dispute handling (proposed; see the ERD retention table).
+
+Relevance and brand safety (session 32, D-060): an `AD_PLAYBACK` is INVALID with `BRAND_SAFETY_BLOCKED` when the video it follows (`contentVideoId`) has a topic the campaign excludes or its channel blocks the campaign's category, and with `TOPIC_NOT_TARGETED` when the campaign runs "only after these topics" and the preceding video (or no video) has none of them. The tablet applies the same rule (`adFit`, `apps/api/src/modules/media/topics.ts`) when choosing ads.

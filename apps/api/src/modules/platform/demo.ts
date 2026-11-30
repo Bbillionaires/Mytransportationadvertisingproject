@@ -127,7 +127,8 @@ export async function populateDemo(db: Db, config: Config, log: (o: Record<strin
     await withTx(db, async (tx) => {
       for (const c of clips.filter((x) => x.purpose === 'CREATOR_VIDEO')) {
         const a = asset(c.name);
-        await tx.query(`INSERT INTO videos (creator_id, title, status, duration_ms, media_key, asset_id) VALUES ($1,$2,'APPROVED',$3,$4,$5)`, [ids.creator, c.title, a.duration_ms, a.rendition_key, a.id]);
+        const topics = c.name === 'downtown-murals' ? ['ARTS_CULTURE', 'LOCAL_CITY'] : ['NATURE_OUTDOORS', 'TRAVEL'];
+        await tx.query(`INSERT INTO videos (creator_id, title, status, duration_ms, media_key, asset_id, topics, topics_confirmed_at) VALUES ($1,$2,'APPROVED',$3,$4,$5,$6,now())`, [ids.creator, c.title, a.duration_ms, a.rendition_key, a.id, topics]);
       }
       const ad = asset('morning-latte-ad');
       const campaign = (await tx.query(`INSERT INTO campaigns (advertiser_org_id, name, status, starts_at, ends_at, pricing_model, rate_minor, markets, destination_url, skip_delay_seconds)
