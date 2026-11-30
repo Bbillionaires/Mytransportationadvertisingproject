@@ -18,6 +18,7 @@ import { eventIngestRoutes } from './modules/events/ingest.js';
 import { eventRoutes } from './modules/events/routes.js';
 import { campaignRoutes } from './modules/campaigns/routes.js';
 import { playlistRoutes } from './modules/campaigns/playlist.js';
+import { placementRoutes } from './modules/placements/routes.js';
 import { mediaRoutes } from './modules/media/routes.js';
 import { paymentRoutes } from './modules/payments/routes.js';
 import { commissionRoutes } from './modules/commissions/routes.js';
@@ -146,6 +147,7 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   await app.register(eventRoutes, { db, config });
   await app.register(campaignRoutes, { db, config });
   await app.register(playlistRoutes, { db, config });
+  await app.register(placementRoutes, { db });
   await app.register(mediaRoutes, { db, config });
   await app.register(paymentRoutes, { db, config, provider });
   if (provider instanceof FakePaymentProvider && config.NODE_ENV !== 'production') await app.register(devCheckoutRoutes, { config, fake: provider });

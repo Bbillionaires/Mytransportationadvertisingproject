@@ -6,6 +6,7 @@ import { authenticateDevice } from '../devices/routes.js';
 import { isScheduleActive } from './schedule.js';
 import { advertiserAvailableMilli, campaignSpend, nextPlayBlock } from './budget.js';
 import { relevantTopics } from '../media/topics.js';
+import { forTablet, livePlacements } from '../placements/cover.js';
 
 /**
  * What a tablet may show right now. Served only to signed, ACTIVE, vehicle-assigned tablets. An ad is
@@ -24,17 +25,19 @@ export async function playlistRoutes(app: FastifyInstance, { db, config }: { db:
     const base = { generatedAt: now.toISOString(), validUntil: validUntil.toISOString(), ads: [] as unknown[], content: [] as unknown[] };
     if (dev.status !== 'ACTIVE') return { ...base, deviceStatus: dev.status, playbackAllowed: false, reason: 'DEVICE_SUSPENDED' };
     const a = await db.query(
-      `SELECT f.market FROM device_assignments da JOIN vehicles v ON v.id = da.vehicle_id JOIN fleets f ON f.id = v.fleet_id
+      `SELECT f.market, f.id AS fleet_id FROM device_assignments da JOIN vehicles v ON v.id = da.vehicle_id JOIN fleets f ON f.id = v.fleet_id
         WHERE da.device_id = $1 AND da.ends_at IS NULL AND f.status = 'ACTIVE'`, [dev.deviceId]);
     if (!a.rows[0]) return { ...base, deviceStatus: dev.status, playbackAllowed: false, reason: 'NOT_ASSIGNED_TO_VEHICLE' };
     const market: string = a.rows[0].market;
-
+    // Staff placements (D-061) can put a campaign on this tablet even outside its own markets.
+    const placements = await livePlacements(db, null, now, { market, fleetId: a.rows[0].fleet_id });
+    const placedIds = [...new Set(placements.map((p) => p.campaign_id))];
     const campaigns = await db.query(
       `SELECT c.* FROM campaigns c JOIN organizations o ON o.id = c.advertiser_org_id AND o.status = 'ACTIVE'
-        WHERE c.status = 'APPROVED' AND c.starts_at <= $1 AND c.ends_at > $1 AND (cardinality(c.markets) = 0 OR $2 = ANY(c.markets))
+        WHERE c.status = 'APPROVED' AND c.starts_at <= $1 AND c.ends_at > $1 AND (cardinality(c.markets) = 0 OR $2 = ANY(c.markets) OR c.id = ANY($3::uuid[]))
           AND (SELECT coalesce(sum(credit) - sum(debit), 0) FROM journal_lines jl
                 WHERE jl.account_code = '2000' AND jl.party_id = c.advertiser_org_id AND jl.currency = c.currency) > 0`,
-      [now, market]);
+      [now, market, placedIds]);
     const scheduled = campaigns.rows.filter((c) => isScheduleActive({ timezone: c.timezone, daysOfWeek: c.days_of_week, startMinute: c.start_minute, endMinute: c.end_minute }, now));
     // Stop serving campaigns whose budget, daily budget or advertiser funds cannot cover one more billable play.
     // The decision is cached per campaign for PLAYLIST_BUDGET_CACHE_MS (load test, R-024): counting spend on every
@@ -69,7 +72,8 @@ export async function playlistRoutes(app: FastifyInstance, { db, config }: { db:
         // Relevance and brand safety (D-060): the tablet prefers ads whose topics match the video just played and never
         // shows one that is excluded there; the validator applies the same rules before anything is billed.
         category: c.category, topics: relevantTopics({ category: c.category, targetTopics: c.target_topics, onlyMatching: c.only_matching, excludedTopics: c.excluded_topics }),
-        onlyMatching: c.only_matching, excludedTopics: c.excluded_topics, durationMs: cr.duration_ms, headline: cr.headline, bodyText: cr.body_text,
+        onlyMatching: c.only_matching, excludedTopics: c.excluded_topics,
+        inTargeting: c.markets.length === 0 || c.markets.includes(market), placements: placements.filter((p) => p.campaign_id === c.id).map(forTablet), durationMs: cr.duration_ms, headline: cr.headline, bodyText: cr.body_text,
         destinationUrl: cr.destination_url ?? c.destination_url, clickIdParam: 'rmn_click', coupon: couponBy.has(c.id) ? { description: couponBy.get(c.id) } : null, priority: c.priority, frequencyCapPerHour: c.frequency_cap_per_hour, skipDelaySeconds: c.skip_delay_seconds,
         schedule: { timezone: c.timezone, daysOfWeek: c.days_of_week, startMinute: c.start_minute, endMinute: c.end_minute },
         expiresAt: expiresAt.toISOString(),

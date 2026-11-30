@@ -1,4 +1,5 @@
 import { adFit } from '../media/topics.js';
+import { placementCover } from '../placements/cover.js';
 import type { Db, Tx } from '../../db/pool.js';
 import { withTx } from '../../db/pool.js';
 import { isScheduleActive } from '../campaigns/schedule.js';
@@ -14,14 +15,14 @@ const shift = (iso: string, offsetMs: number) => new Date(new Date(iso).getTime(
 async function deviceContext(tx: Tx, deviceId: string, at: Date) {
   const s = await tx.query(`SELECT status FROM device_status_history WHERE device_id = $1 AND changed_at <= $2 ORDER BY changed_at DESC, id DESC LIMIT 1`, [deviceId, at]);
   const a = await tx.query(
-    `SELECT da.org_id, da.vehicle_id, da.driver_id, f.market FROM device_assignments da JOIN vehicles v ON v.id = da.vehicle_id JOIN fleets f ON f.id = v.fleet_id
+    `SELECT da.org_id, da.vehicle_id, da.driver_id, f.market, f.id AS fleet_id FROM device_assignments da JOIN vehicles v ON v.id = da.vehicle_id JOIN fleets f ON f.id = v.fleet_id
       WHERE da.device_id = $1 AND tstzrange(da.starts_at, da.ends_at) @> $2::timestamptz`,
     [deviceId, at],
   );
   const reasons: Reason[] = [];
   if (s.rows[0]?.status !== 'ACTIVE') reasons.push('DEVICE_NOT_ACTIVE');
   if (!a.rows[0]) reasons.push('NOT_ASSIGNED_TO_VEHICLE');
-  return { reasons, market: (a.rows[0]?.market ?? null) as string | null, fleetOrgId: a.rows[0]?.org_id ?? null, vehicleId: a.rows[0]?.vehicle_id ?? null, driverId: a.rows[0]?.driver_id ?? null };
+  return { reasons, market: (a.rows[0]?.market ?? null) as string | null, fleetOrgId: a.rows[0]?.org_id ?? null, fleetId: (a.rows[0]?.fleet_id ?? null) as string | null, vehicleId: a.rows[0]?.vehicle_id ?? null, driverId: a.rows[0]?.driver_id ?? null };
 }
 
 async function campaignChecks(tx: Tx, campaignId: string, creativeId: string, at: Date, market: string | null) {
@@ -83,11 +84,14 @@ async function validateOne(tx: Tx, e: RawRow) {
     let isVideoMedia = true;
     if (e.type === 'AD_PLAYBACK') {
       const cc = await campaignChecks(tx, p.campaignId, p.creativeId, x.startedAt, ctx.market);
-      reasons.push(...cc.reasons);
-      Object.assign(row, { campaign_id: cc.known ? p.campaignId : null, creative_id: cc.creative ? p.creativeId : null, skipped: !!p.skipped });
       const v = await approvedVideo(tx, p.contentVideoId);
+      // Admin placements (D-061): a play where staff placed the ad is in scope even outside the campaign's markets;
+      // an override placement also sets aside topic rules and creator blocks. Approval, budget and funds still apply.
+      const placed = cc.known ? await placementCover(tx, p.campaignId, x.startedAt, { market: ctx.market, fleetId: ctx.fleetId, channelId: v?.creator_id ?? null, videoId: v?.id ?? null }) : null;
+      reasons.push(...cc.reasons.filter((r) => !(placed && r === 'MARKET_NOT_TARGETED')));
+      Object.assign(row, { campaign_id: cc.known ? p.campaignId : null, creative_id: cc.creative ? p.creativeId : null, skipped: !!p.skipped });
       if (v && v.status === 'APPROVED') Object.assign(row, { video_id: v.id, creator_id: v.creator_id });
-      if (cc.campaign) {
+      if (cc.campaign && !placed?.override) {
         // Brand safety and "only with these topics" (D-060): an ad shown where it was not allowed is not billable.
         const fit = adFit({ category: cc.campaign.category, targetTopics: cc.campaign.target_topics, onlyMatching: cc.campaign.only_matching, excludedTopics: cc.campaign.excluded_topics },
           v && v.status === 'APPROVED' ? { topics: v.topics, blockedAdCategories: v.blocked_ad_categories } : null);
@@ -140,9 +144,10 @@ async function validateOne(tx: Tx, e: RawRow) {
     }
   } else if (e.type === 'CLICK') {
     const cc = await campaignChecks(tx, p.campaignId, p.creativeId, e.occurred_at, ctx.market);
-    reasons.push(...cc.reasons);
-    Object.assign(row, { campaign_id: cc.known ? p.campaignId : null, creative_id: cc.creative ? p.creativeId : null, click: true });
     const v = await approvedVideo(tx, p.contentVideoId);
+    const placed = cc.known ? await placementCover(tx, p.campaignId, e.occurred_at, { market: ctx.market, fleetId: ctx.fleetId, channelId: v?.creator_id ?? null, videoId: v?.id ?? null }) : null;
+    reasons.push(...cc.reasons.filter((r) => !(placed && r === 'MARKET_NOT_TARGETED')));
+    Object.assign(row, { campaign_id: cc.known ? p.campaignId : null, creative_id: cc.creative ? p.creativeId : null, click: true });
     if (v && v.status === 'APPROVED') Object.assign(row, { video_id: v.id, creator_id: v.creator_id });
     const dup = await tx.query(
       `SELECT 1 FROM validated_events WHERE device_id = $1 AND type = 'CLICK' AND campaign_id = $2 AND status IN ('VALID','HELD_REVIEW')

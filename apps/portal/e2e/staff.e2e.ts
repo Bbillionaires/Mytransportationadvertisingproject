@@ -314,6 +314,27 @@ async function main() {
     await sa.click('#back-to-admin');
     clearInterval(worker);
 
+    step('ad placements: the super admin places the approved coffee campaign after City Walks videos, then ends it');
+    await nav(sa, 'Ad placements');
+    await sa.waitForSelector('text=No placements');
+    await sa.click('#place-ad');
+    await sa.selectOption('#dlg select[name=targetType]', 'CHANNEL');
+    await sa.click('#dlg button:has-text("Next")');
+    await sa.selectOption('#dlg select[name=target]', { label: 'City Walks' });
+    await sa.check('#dlg input[name=overrideRules]');
+    await sa.fill('#dlg textarea[name=note]', 'Sponsorship: Main Street Coffee x City Walks (SYNTHETIC)');
+    await sa.click('#dlg button:has-text("Place ad")');
+    await sa.waitForSelector('#placements tr[data-placement="Morning latte"]:has-text("Channel: City Walks"):has-text("Overrides limits")');
+    await sa.waitForSelector('#placements tr[data-placement="Morning latte"] .chip:has-text("Live")');
+    await sa.screenshot({ path: path.join(SHOTS, 'staff-placements.png') });
+    const [pl] = await q(`SELECT target_type, override_rules, created_by FROM ad_placements`);
+    assert.deepEqual(pl, { target_type: 'CHANNEL', override_rules: true, created_by: superAdmin.id });
+    await sa.click('#placements tr[data-placement="Morning latte"] button:has-text("End")');
+    await sa.click('#dlg button:has-text("End placement")');
+    await sa.waitForSelector('text=No placements');
+    await nav(sa, 'Team');
+    await sa.waitForSelector('text=ad ops (virtual assistants)');
+
     step('dual control: the requester cannot approve their own journal entry; a different approver posts it');
     const fin = await open('finance-admin');
     await signIn(fin, finAdmin, true);

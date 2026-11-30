@@ -22,6 +22,7 @@ interface Campaign {
   id: string; name: string; status: string; category: string; pricingModel: 'CPM' | 'CPQV'; rateMinor: string; currency: string; startsAt: string; endsAt: string;
   destinationUrl: string | null; markets: string[]; frequencyCapPerHour: number | null; priority: number; skipDelaySeconds: number;
   targetTopics: string[]; onlyMatching: boolean; excludedTopics: string[];
+  placements?: Array<{ targetType: string; market: string | null; overrideRules: boolean; startsAt: string; endsAt: string | null }>;
   schedule: { timezone: string; daysOfWeek: number[]; startMinute: number; endMinute: number };
   totalBudgetMinor: string | null; dailyBudgetMinor: string | null; reviewNote: string | null; submittedAt: string | null;
   creatives?: Creative[];
@@ -190,7 +191,10 @@ async function campaignDetail(id: string) {
     el('div', { class: 'card', id: 'delivery' }, el('h2', {}, 'Delivery'),
       el('p', {}, spend.deliveryBlockedBy ? (BLOCK[spend.deliveryBlockedBy] ?? spend.deliveryBlockedBy) : 'Delivering to tablets in your markets during your schedule.'),
       el('p', { class: 'muted' }, `${c.markets.length ? c.markets.join(', ') : 'All markets'} · ${c.schedule.daysOfWeek.length === 7 ? 'every day' : c.schedule.daysOfWeek.map((d) => DAYS[d]).join(', ')} ${hhmm(c.schedule.startMinute)}–${c.schedule.endMinute >= 1440 ? '24:00' : hhmm(c.schedule.endMinute)} (${c.schedule.timezone}) · skip after ${c.skipDelaySeconds}s`),
-      el('p', { class: 'muted', id: 'targeting-summary' }, targetingText(vocab, c))),
+      el('p', { class: 'muted', id: 'targeting-summary' }, targetingText(vocab, c)),
+      c.placements?.length ? el('p', { id: 'placements-note' }, el('strong', {}, 'Placed by Azoth: '), c.placements.map((p) => ({ EVERYWHERE: 'on every tablet', MARKET: `in ${p.market}`, FLEET: 'on selected fleets',
+        CHANNEL: 'after selected creator channels', VIDEO: 'after selected videos' } as Record<string, string>)[p.targetType] ?? p.targetType).join('; '),
+        '. These plays are billed like any other, within your budgets.') : null),
     el('div', { class: 'card' }, el('h2', {}, 'Results'), results,
       el('p', { class: 'muted' }, `Counted from validated plays only. ${Number(all.invalidEvents) ? `${all.invalidEvents} plays were rejected by validation (not billed).` : ''}`),
       btn('Download daily report (CSV)', () => act(() => download(`${base()}/campaigns/${id}/report?format=csv`, `${c.name.replace(/[^A-Za-z0-9]+/g, '-')}-daily.csv`)), 'btn', { id: 'download-report' })),

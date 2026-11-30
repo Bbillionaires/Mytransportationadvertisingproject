@@ -154,7 +154,10 @@ export async function campaignRoutes(app: FastifyInstance, { db, config }: { db:
     await authorize(db, req, 'campaign.read', orgId);
     const c = await ownedCampaign(db, orgId, id);
     const cr = await db.query('SELECT * FROM creatives WHERE campaign_id = $1 ORDER BY created_at', [id]);
-    return { ...toApi(c), creatives: cr.rows.map(creativeApi) };
+    // Transparency (D-061): advertisers see where Azoth staff placed their ads (target kind and market, not other businesses' names).
+    const pl = await db.query(`SELECT target_type, target_market, override_rules, starts_at, ends_at FROM ad_placements WHERE campaign_id = $1 AND (ends_at IS NULL OR ends_at > now()) ORDER BY starts_at`, [id]);
+    return { ...toApi(c), creatives: cr.rows.map(creativeApi),
+      placements: pl.rows.map((p) => ({ targetType: p.target_type, market: p.target_market, overrideRules: p.override_rules, startsAt: p.starts_at, endsAt: p.ends_at })) };
   });
 
   /** Drafts and rejected campaigns are fully editable; once submitted, billing and delivery terms are frozen (DB trigger). */

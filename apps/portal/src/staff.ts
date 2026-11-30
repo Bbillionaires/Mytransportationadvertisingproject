@@ -16,11 +16,12 @@ export const staffSections: Section[] = [
   { id: 'takedowns', title: 'Copyright notices', perm: 'takedown.manage', view: () => takedowns() },
   { id: 'eligibility', title: 'Earnings eligibility', perm: 'platform.eligibility.manage', view: (t) => eligibility(t === 'drivers' ? 'drivers' : 'creators') },
   { id: 'finance', title: 'Finance', perm: 'finance.read', view: () => finance() },
+  { id: 'placements', title: 'Ad placements', perm: 'ads.placement.manage', view: () => placements() },
   { id: 'organizations', title: 'Organizations', perm: '', view: () => organizations() },
   { id: 'audit', title: 'Audit log', perm: 'platform.audit.read', view: () => auditLog() },
   { id: 'users', title: 'Users', perm: 'platform.users.manage', view: () => users() },
-  { id: 'team', title: 'Team', perm: 'platform.users.manage', view: () => team(['finance_approver', 'finance_admin', 'support_agent', 'super_admin'],
-    'finance approver: approves revenue rules and journal entries · finance admin: drafts rules and entries · support agent: helps customers · super admin: everything. Everyone must turn on two-step verification.') },
+  { id: 'team', title: 'Team', perm: 'platform.users.manage', view: () => team(['ad_ops', 'finance_approver', 'finance_admin', 'support_agent', 'super_admin'],
+    'ad ops (virtual assistants): places ads anywhere and works on campaigns and uploads inside businesses, but cannot approve ads or videos, touch money or manage staff · finance approver: approves revenue rules and journal entries · finance admin: drafts rules and entries · support agent: helps customers · super admin: everything. Everyone must turn on two-step verification.') },
 ];
 
 const REASONS = ['PROFANITY', 'SEXUAL_CONTENT', 'NUDITY', 'GRAPHIC_VIOLENCE', 'HATE_OR_ABUSE', 'SELF_HARM', 'DRUGS', 'WEAPONS', 'COPYRIGHT', 'NOT_FAMILY_FRIENDLY', 'LOW_QUALITY', 'MISLEADING', 'OTHER'];
@@ -55,9 +56,10 @@ async function overview() {
     count('platform.eligibility.manage', async () => (await api('GET', '/v1/platform/drivers?status=PENDING')).items.length, 'Drivers awaiting eligibility', 'stat-drivers', '#/eligibility/drivers'),
     count('finance.read', async () => (await api('GET', '/v1/finance/journal-requests?status=PENDING')).items.length, 'Journal requests to approve', 'stat-journal', '#/finance'),
     count('finance.read', async () => (await api('GET', '/v1/finance/revenue-rules')).items.filter((r: any) => r.status === 'DRAFT').length, 'Revenue rules awaiting approval', 'stat-rules', '#/finance'),
+    count('ads.placement.manage', async () => (await api('GET', '/v1/placements')).items.filter((p: any) => p.live).length, 'Live ad placements', 'stat-placements', '#/placements'),
   ]);
   render(el('h1', {}, 'Staff overview'), mfaBlocked ? mfaCard() : null,
-    tiles.length ? el('div', { class: 'grid' }, ...tiles) : !mfaBlocked ? el('p', { class: 'muted' }, 'Your role has no review queues.') : null,
+    tiles.length ? el('div', { class: 'grid' }, ...tiles) : !mfaBlocked ? el('p', { class: 'muted' }, 'Your role has no queues to work.') : null,
     el('p', { class: 'muted' }, 'Staff actions are audited. You cannot approve your own requests or decide for an organization you belong to.'));
 }
 
@@ -267,6 +269,64 @@ async function organizations() {
     el('div', { class: 'table-wrap' }, el('table', { id: 'orgs' }, el('thead', {}, el('tr', {}, ...['Name', 'Type', 'Status', 'Created', ''].map((h) => el('th', {}, h)))),
       el('tbody', {}, ...items.map((o) => el('tr', { 'data-org': o.name }, el('td', {}, o.name), el('td', {}, label(o.kind)), el('td', {}, chip(label(o.status ?? 'active'))), el('td', { class: 'sub' }, fmtDate(o.created_at)),
         el('td', {}, o.kind === 'PLATFORM' ? '' : btn('Open', () => openBusiness(o.id), 'btn small', { 'data-open': o.id }))))))));
+}
+
+// ------------------------------------------------------------------ ad placements (D-061)
+interface PlacementOptions { campaigns: Array<{ id: string; name: string; status: string; advertiser_name: string }>; markets: string[];
+  fleets: Array<{ id: string; name: string; market: string; org_name: string }>; channels: Array<{ id: string; display_name: string }>; videos: Array<{ id: string; title: string; channel: string }> }
+const WHERE: Array<[string, string]> = [['EVERYWHERE', 'Everywhere (every tablet, after every video)'], ['MARKET', 'A market (every tablet there)'], ['FLEET', 'A fleet (its tablets)'],
+  ['CHANNEL', 'A creator channel (after its videos)'], ['VIDEO', 'One video (after it)']];
+
+async function placements(include: 'live' | 'all' = 'live') {
+  await guard(async () => {
+    const items = (await api('GET', `/v1/placements?include=${include}`)).items as any[];
+    const end = async (p: any) => {
+      if (await dialog('End this placement?', [el('p', {}, `${p.campaign_name} stops being placed on: ${p.target_label}. Normal ad selection takes over.`)], 'End placement', true)
+        && await act(() => api('POST', `/v1/placements/${p.id}/end`), 'Placement ended.')) await placements(include);
+    };
+    render(el('div', { class: 'row-head' }, el('h1', {}, 'Ad placements'), btn('Place an ad', () => placeAd(), 'btn primary', { id: 'place-ad' })),
+      el('p', { class: 'muted' }, 'Put an approved campaign’s ads exactly where you want them. A placed ad plays first after the videos it is placed on; budgets and the advertiser’s prepaid balance still apply, and the advertiser sees that Azoth placed it.'),
+      el('p', {}, include === 'live' ? btn('Show ended placements too', () => placements('all'), 'btn small') : btn('Show live placements only', () => placements('live'), 'btn small')),
+      items.length ? el('div', { class: 'table-wrap' }, el('table', { id: 'placements' },
+        el('thead', {}, el('tr', {}, ...['Ad', 'Placed on', 'When', 'Rules', 'By', ''].map((h) => el('th', {}, h)))),
+        el('tbody', {}, ...items.map((p) => el('tr', { 'data-placement': p.campaign_name },
+          el('td', {}, el('div', {}, p.campaign_name), el('div', { class: 'sub' }, `${p.advertiser_name}${p.campaign_status === 'PAUSED' ? ' · campaign paused' : ''}`)),
+          el('td', {}, p.target_label, el('div', { class: 'sub' }, `“${p.note}”`)),
+          el('td', { class: 'sub' }, `${fmtDate(p.starts_at)} → ${p.ends_at ? fmtDate(p.ends_at) : 'until ended'}`, el('div', {}, p.live ? chip('Live', 'ok') : chip(new Date(p.starts_at) > new Date() ? 'Scheduled' : 'Ended'))),
+          el('td', {}, p.override_rules ? chip('Overrides limits', 'warn') : el('span', { class: 'sub' }, 'Advertiser and creator limits apply')),
+          el('td', { class: 'sub' }, p.created_by_name),
+          el('td', {}, p.live || new Date(p.starts_at) > new Date() ? btn('End', () => end(p), 'btn small') : null))))))
+        : el('div', { class: 'card' }, el('p', { class: 'muted' }, 'No placements. Ads are chosen automatically by topic match and priority.')));
+  });
+}
+
+async function placeAd() {
+  const o = await api<PlacementOptions>('GET', '/v1/placements/options');
+  if (!o.campaigns.length) return toast('No approved campaigns to place yet.', true);
+  const first = await dialog('Place an ad', [
+    select('Campaign', 'campaignId', o.campaigns.map((c) => [c.id, `${c.advertiser_name} — ${c.name}${c.status === 'PAUSED' ? ' (paused)' : ''}`]), { id: 'place-campaign' }),
+    select('Where', 'targetType', WHERE, { id: 'place-where' }),
+  ], 'Next');
+  if (!first) return;
+  const t = first.targetType!;
+  const choices: Record<string, Array<[string, string]>> = {
+    MARKET: o.markets.map((m) => [m, m]), FLEET: o.fleets.map((f) => [f.id, `${f.org_name} — ${f.name} (${f.market})`]),
+    CHANNEL: o.channels.map((c) => [c.id, c.display_name]), VIDEO: o.videos.map((v) => [v.id, `${v.channel} — ${v.title}`]),
+  };
+  if (t !== 'EVERYWHERE' && !choices[t]!.length) return toast(`There are no ${t === 'MARKET' ? 'markets' : t.toLowerCase() + 's'} to choose from yet.`, true);
+  const v = await dialog('Place an ad', [
+    el('p', { class: 'muted' }, `${o.campaigns.find((c) => c.id === first.campaignId)!.name} → ${WHERE.find((w) => w[0] === t)![1]}`),
+    t === 'EVERYWHERE' ? null : select(WHERE.find((w) => w[0] === t)![1].split(' (')[0]!, 'target', choices[t]!, { id: 'place-target' }),
+    el('div', { class: 'two' }, input('Starts (optional, default now)', { type: 'datetime-local', name: 'startsAt' }), input('Ends (optional)', { type: 'datetime-local', name: 'endsAt' })),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'overrideRules', value: '1' }),
+      'Override the advertiser’s topic and market limits and creators’ blocked categories for this placement'),
+    el('label', {}, 'Reason (kept in the record; e.g. sponsorship deal or advertiser request)', el('textarea', { name: 'note', required: '', minlength: '5', maxlength: '1000', rows: '2' })),
+  ], 'Place ad');
+  if (!v) return;
+  const iso = (x?: string) => (x ? new Date(x).toISOString() : undefined);
+  const body = { campaignId: first.campaignId, targetType: t, ...(t === 'MARKET' ? { targetMarket: v.target } : t === 'EVERYWHERE' ? {} : { targetId: v.target }),
+    overrideRules: v.overrideRules === '1', note: v.note, ...(v.startsAt ? { startsAt: iso(v.startsAt) } : {}), ...(v.endsAt ? { endsAt: iso(v.endsAt) } : {}) };
+  if (await act(() => api('POST', '/v1/placements', body), 'Ad placed. Tablets pick it up within a few minutes.')) await placements();
 }
 
 async function auditLog() {

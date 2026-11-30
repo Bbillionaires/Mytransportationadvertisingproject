@@ -15,7 +15,8 @@ const T = FAST
 interface Media { url: string; cacheKey?: string; expiresAt: string }
 interface Ad { campaignId: string; creativeId: string; kind: 'VIDEO' | 'BANNER' | 'DISPLAY'; durationMs: number | null; headline: string | null; bodyText: string | null;
   destinationUrl: string | null; clickIdParam: string; coupon: { description: string } | null; priority: number; frequencyCapPerHour: number | null; skipDelaySeconds: number; expiresAt: string; media: Media | null;
-  category?: string; topics?: string[]; onlyMatching?: boolean; excludedTopics?: string[] }
+  category?: string; topics?: string[]; onlyMatching?: boolean; excludedTopics?: string[];
+  inTargeting?: boolean; placements?: Array<{ scope: 'ALL' | 'CHANNEL' | 'VIDEO'; id: string | null; override: boolean }> }
 interface Content { videoId: string; creatorId: string; channelName: string; title: string; durationMs: number; media: Media; topics?: string[]; blockedAdCategories?: string[] }
 interface Playlist { playbackAllowed: boolean; reason?: string; deviceStatus: string; validUntil: string; ads: Ad[]; content: Content[] }
 
@@ -99,11 +100,18 @@ function pickAd(kind: (k: Ad['kind']) => boolean): Ad | null {
   const ads = (state.playlist?.ads ?? []).filter((a) => kind(a.kind) && live(a) && (a.kind === 'BANNER' || a.media));
   const hourAgo = Date.now() - 3_600_000;
   const capped = ads.filter((a) => !a.frequencyCapPerHour || (state.plays.get(a.campaignId) ?? []).filter((t) => t > hourAgo).length < a.frequencyCapPerHour);
-  // Relevance and brand safety (D-060), judged against the video just played (the one the ad is attributed to):
-  // never an ad that is blocked there; ads whose topics match it come first, then campaign priority.
-  const ok = capped.map((a) => ({ a, f: fit(a, state.lastContent) })).filter((x) => x.f.allowed);
+  // Judged against the video just played (the one the ad is attributed to). Staff placements (D-061) come first
+  // where they apply; then relevance and brand safety (D-060): never an ad blocked there, matching topics first,
+  // then campaign priority. An ad outside its own markets plays only where it is placed.
+  const v = state.lastContent;
+  const ok = capped.map((a) => {
+    const p = (a.placements ?? []).filter((x) => x.scope === 'ALL' || (x.scope === 'CHANNEL' && x.id === v?.creatorId) || (x.scope === 'VIDEO' && x.id === v?.videoId));
+    const f = fit(a, v);
+    const allowed = p.length ? p.some((x) => x.override) || f.allowed : a.inTargeting !== false && f.allowed;
+    return { a, f, placed: p.length > 0, allowed };
+  }).filter((x) => x.allowed);
   if (!ok.length) return null;
-  const rank = (x: typeof ok[number]) => (x.f.match ? 100 : 0) + x.a.priority;
+  const rank = (x: typeof ok[number]) => (x.placed ? 1000 : 0) + (x.f.match ? 100 : 0) + x.a.priority;
   ok.sort((x, y) => rank(y) - rank(x));
   const top = ok.filter((x) => rank(x) === rank(ok[0]!));
   return top[state.adIdx++ % top.length]!.a;
